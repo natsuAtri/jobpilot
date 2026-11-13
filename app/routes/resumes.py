@@ -30,9 +30,12 @@ FIELD_RE = re.compile(r"^([simbl]):(\d+)(?::(\d+))?(?::(\d+))?$")
 # --------------------------------------------------------------------- 路由
 @router.get("")
 async def list_page(request: Request, msg: str | None = None):
+    items = repo.list_resumes()
+    selected = request.cookies.get("jp-resume")
+    current = next((r for r in items if str(r["id"]) == selected), items[0] if items else None)
     return templates.TemplateResponse(
         request, "resumes_list.html",
-        {"active": "resume", "items": repo.list_resumes(), "msg": msg},
+        {"active": "resume", "items": items, "current_resume_id": current["id"] if current else None, "msg": msg},
     )
 
 
@@ -158,7 +161,7 @@ async def save(request: Request, resume_id: int):
 
 @router.get("/{resume_id}/preview")
 async def preview_resume(resume_id: int, theme: str = "ink"):
-    """简历编辑页左侧的实时预览（HTML 渲染，不转 PDF）。"""
+    """Preview the saved resume using the same theme choices as PDF export."""
     from fastapi.responses import HTMLResponse
 
     from ..render.html import render_html
@@ -166,6 +169,7 @@ async def preview_resume(resume_id: int, theme: str = "ink"):
     doc = repo.load_doc(resume_id)
     if doc is None:
         raise HTTPException(404, "简历不存在")
+    theme = theme if theme in VALID_THEMES else "ink"
     return HTMLResponse(render_html(doc, theme=theme, photo=personal.photo_data_uri()))
 
 

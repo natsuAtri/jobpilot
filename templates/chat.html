@@ -1,123 +1,42 @@
 {% extends "base.html" %}
-{% block title %}Agent · JobPilot{% endblock %}
+{% block title %}AI 工作台 · JobPilot{% endblock %}
 {% block content %}
-
-<div class="agent-layout {{ '' if has_resume else 'agent-layout-single' }}">
-<div class="chat-shell">
-  <div class="chat-top">
-    <div>
-      <div class="chat-title">Agent</div>
-      <div class="chat-sub">说目标、追问、改口都行，它记得你刚才在聊什么。</div>
-    </div>
-    <form method="post" action="/chat/clear" data-busy="清空中…">
-      <button class="btn btn-sm btn-ghost" type="submit">清空</button>
-    </form>
-  </div>
-
-  {% if not has_resume %}
-  <div class="empty-note">先导入一份简历，匹配和定制都需要它。<a href="/resumes">去导入 →</a></div>
-  {% else %}
-
-  <div class="chat-scroll" id="messages">
-    {% for m in messages %}
-    <div class="msg {{ 'msg-user' if m.role == 'user' else 'msg-assistant' }}">
-      <div class="msg-body" data-text="{{ m.content }}"></div>
-      {% if m.role == 'agent' and m.payload and m.payload.suggestions %}
-      <div class="sugs">
-        {% for s in m.payload.suggestions %}
-        <button type="button" class="sug-pill" data-send="{{ s }}">{{ s }}</button>
-        {% endfor %}
-      </div>
-      {% endif %}
-      <div class="msg-time">{{ m.created_at[11:16] if m.created_at else '' }}</div>
-    </div>
-    {% endfor %}
-  </div>
-
-  <form method="post" action="/chat" class="chat-composer" id="chatForm" data-busy="skip">
-    <input type="hidden" name="resume_id" value="{{ resume_id }}">
-    <textarea name="text" rows="2" placeholder="说点什么，比如：找北京的 AI 应用岗位，匹配 60 以上" required></textarea>
-    <button class="btn" type="submit">发送</button>
-  </form>
-  {% endif %}
-</div>
-
-{% if has_resume %}
-<aside class="agent-side">
-  <div class="cand-panel" id="candidate-block">
-    <div id="candPlaceholder">
-      <div class="cand-panel-head">
-        <div class="cand-panel-title">当前候选<span>搜索后填充</span></div>
-      </div>
-      <div class="cand-row is-sample">
-        <span class="cand-idx">1</span>
-        <span class="cand-name">AI 应用工程师</span>
-        <span class="cand-meta">字节跳动 · 北京·海淀区</span>
-        <span class="cand-score">69.8</span>
-        <span class="cand-acts"><span class="cand-btn is-ghost">详情</span><span class="cand-btn is-ghost">定制</span><span class="cand-btn is-ghost">投递</span></span>
-      </div>
-      <div class="cand-row is-sample">
-        <span class="cand-idx">2</span>
-        <span class="cand-name">大模型应用开发工程师</span>
-        <span class="cand-meta">美团 · 北京·朝阳区</span>
-        <span class="cand-score">68.1</span>
-        <span class="cand-acts"><span class="cand-btn is-ghost">详情</span><span class="cand-btn is-ghost">定制</span><span class="cand-btn is-ghost">投递</span></span>
-      </div>
-      <div class="cand-row is-sample">
-        <span class="cand-idx">3</span>
-        <span class="cand-name">算法工程师</span>
-        <span class="cand-meta">百度 · 北京·大兴区</span>
-        <span class="cand-score">66.4</span>
-        <span class="cand-acts"><span class="cand-btn is-ghost">详情</span><span class="cand-btn is-ghost">定制</span><span class="cand-btn is-ghost">投递</span></span>
-      </div>
-      <div class="cand-empty-note">以上为示例 · 搜岗位后替换为真实候选</div>
-    </div>
-    <div id="candList"></div>
-  </div>
-</aside>
+<section class="workspace-heading"><div><div class="eyebrow">JOBPILOT / AGENT</div><h1>一起推进你的下一份工作。</h1></div><button type="button" class="btn btn-ghost" id="toggleWorkspace" aria-controls="candidate-block" aria-expanded="true">收起岗位面板</button></section>
+<div class="pilot-grid">
+<section class="pilot-chat">
+<header class="pilot-panel-head"><div><span class="ai-symbol">✦</span><strong>JobPilot</strong><span class="small-label">求职 Agent</span></div><form method="post" action="/chat/clear"><input type="hidden" name="resume_id" value="{{ resume_id or '' }}"><button class="btn btn-sm btn-ghost" type="submit" {{ 'disabled' if not has_resume }}>新对话</button></form></header>
+{% if has_resume and current_resume %}
+<div class="resume-context"><span class="context-label">当前简历：</span><a href="/resumes/{{ resume_id }}" title="查看当前对话使用的简历">{{ current_resume.title }}</a></div>
 {% endif %}
+{% if not has_resume %}
+<div class="pilot-onboard"><span class="hero-symbol">✦</span><h2>先认识你，再寻找机会。</h2><p>导入简历，让副驾理解你的经历、技能和求职方向。</p><a class="btn" href="/resumes">导入我的简历 ↗</a><div class="onboard-steps">01 整理经历<br>02 发现匹配机会<br>03 定制并审核简历</div></div>
+{% else %}
+<div class="chat-scroll" id="messages" role="log" aria-live="polite">{% for m in messages %}<div class="msg {{ 'msg-user' if m.role == 'user' else 'msg-assistant' }}"><div class="msg-body" data-text="{{ m.content }}"></div>{% if m.payload and m.payload.suggestions %}<div class="sugs">{% for s in m.payload.suggestions %}<button type="button" class="sug-pill" data-send="{{ s }}">{{ s }}</button>{% endfor %}</div>{% endif %}</div>{% endfor %}</div>
+<form method="post" action="/chat" class="chat-composer" id="chatForm" data-busy="skip"><input type="hidden" name="resume_id" value="{{ resume_id }}"><textarea name="text" rows="1" aria-label="向 AI 副驾发送目标" placeholder="告诉我你的目标，例如：找上海的 Python 开发岗位" required></textarea><div class="composer-bottom"><span class="pilot-state" id="pilotState" role="status">Enter 发送 · Shift + Enter 换行</span><button class="btn" type="submit">发送 ↑</button></div></form>
+{% endif %}
+</section>
+<section class="opportunity-panel" id="candidate-block"><header class="pilot-panel-head"><div><strong>岗位 · 上下文</strong><span class="small-label" id="resultCount">等待发现</span></div></header>
+<div class="opportunity-toolbar"><input id="candidateFilter" type="search" placeholder="筛选职位、公司或城市" aria-label="筛选岗位"><select id="candidateSort" aria-label="岗位排序"><option value="original">发现顺序</option><option value="score">匹配分优先</option></select></div>
+<div class="opportunity-body"><div id="candList"></div></div>
+<dialog id="jobDetailDialog" aria-labelledby="jobDetailTitle"><div class="detail-dialog-head"><strong id="jobDetailTitle">岗位详情</strong><button type="button" class="btn btn-ghost" id="closeJobDetail">关闭 ×</button></div><article id="jobInspector" aria-live="polite"></article></dialog>
+<footer class="opportunity-foot">匹配分仅作参考，请结合岗位要求与经历证据判断。</footer></section>
 </div>
-
+<script src="/static/chat-format.js?v={{ asset_version() }}"></script>
 <script>
+  const workspaceToggle = document.getElementById('toggleWorkspace');
+  workspaceToggle.onclick = () => {
+    const collapsed = document.querySelector('.pilot-grid').classList.toggle('context-collapsed');
+    workspaceToggle.setAttribute('aria-expanded', String(!collapsed));
+    workspaceToggle.textContent = collapsed ? '展开岗位面板' : '收起岗位面板';
+  };
   const resumeId = {{ (resume_id or '') | tojson }};
   const INITIAL_CANDIDATES = {{ (candidates or []) | tojson }};
   const messagesEl = document.getElementById('messages');
   const candidateEl = document.getElementById('candidate-block');
   const candListEl = document.getElementById('candList');
-  const candPlaceholderEl = document.getElementById('candPlaceholder');
+
   const form = document.getElementById('chatForm');
   const input = form ? form.querySelector('textarea') : null;
-
-  function esc(s) {
-    return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
-
-  // 轻量渲染：链接、**加粗**、【小标题】、· 列表
-  function renderText(text) {
-    let html = esc(text)
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (m, label, url) =>
-        /^(https?:\/\/|\/)/i.test(url) ? `<a href="${url}">${label}</a>` : label)
-      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-    const lines = html.split('\n');
-    const out = [];
-    let inList = false;
-    for (const line of lines) {
-      const t = line.trim();
-      if (t.startsWith('·') || /^\d+\.\s/.test(t)) {
-        if (!inList) { out.push('<ul class="reply-list">'); inList = true; }
-        out.push('<li>' + t.replace(/^·\s*/, '') + '</li>');
-        continue;
-      }
-      if (inList) { out.push('</ul>'); inList = false; }
-      if (/^【.+】$/.test(t)) {
-        out.push('<div class="reply-h">' + t + '</div>');
-      } else if (t) {
-        out.push('<div class="reply-p">' + t + '</div>');
-      }
-    }
-    if (inList) out.push('</ul>');
-    return out.join('');
-  }
 
   function bubble(role, text) {
     const wrap = document.createElement('div');
@@ -136,7 +55,50 @@
     } else {
       messagesEl.appendChild(wrap);
     }
+    if (role === 'user') messagesEl.scrollTop = messagesEl.scrollHeight;
+    return wrap;
+  }
+
+  let followReply = true;
+  let previousScrollTop = 0;
+  if (messagesEl) {
+    messagesEl.addEventListener('scroll', () => {
+      const nearBottom = messagesEl.scrollHeight - messagesEl.clientHeight - messagesEl.scrollTop < 32;
+      if (nearBottom) followReply = true;
+      else if (messagesEl.scrollTop < previousScrollTop) followReply = false;
+      previousScrollTop = messagesEl.scrollTop;
+    }, {passive: true});
+    messagesEl.addEventListener('wheel', e => {
+      if (e.deltaY < 0) followReply = false;
+    }, {passive: true});
+  }
+  function followLatestReply() {
+    if (!followReply) return;
     messagesEl.scrollTop = messagesEl.scrollHeight;
+    previousScrollTop = messagesEl.scrollTop;
+  }
+
+  async function revealReply(text) {
+    const wrap = bubble('agent', '');
+    const body = wrap.querySelector('.msg-body');
+    // Reveal complete paragraphs/lines, keeping list formatting intact.
+    const rendered = document.createElement('template');
+    rendered.innerHTML = renderText(text);
+    const paragraphs = [...rendered.content.children];
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    body.setAttribute('aria-busy', 'true');
+    try {
+      for (let i = 0; i < paragraphs.length; i++) {
+        body.appendChild(paragraphs[i]);
+        followLatestReply();
+        if (!reducedMotion && i < paragraphs.length - 1) {
+          const delay = Math.min(650, 240 + paragraphs[i].textContent.length * 2, 8000 / paragraphs.length);
+          await new Promise(resolve => setTimeout(resolve, delay));
+        }
+      }
+    } finally {
+      body.removeAttribute('aria-busy');
+    }
     return wrap;
   }
 
@@ -180,128 +142,68 @@
     wrap.appendChild(box);
   }
 
-  const PREVIEW_COUNT = 5;
-  let candExpanded = false;
-  let lastCandidates = [];
 
-  function toggleCandidates() {
-    candExpanded = !candExpanded;
-    renderCandidates(lastCandidates);
-  }
+let lastCandidates = INITIAL_CANDIDATES;
+let selectedKey = null;
+let sending = false;
+const keyOf = c => String(c.cid ?? c.index);
+const inspector = document.getElementById('jobInspector');
+const detailDialog = document.getElementById('jobDetailDialog');
+document.getElementById('closeJobDetail').onclick = () => detailDialog.close();
+detailDialog.addEventListener('click', e => { if(e.target === detailDialog) { const r=detailDialog.getBoundingClientRect(); if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) detailDialog.close(); } });
+function renderCandidates(cands) {
+  lastCandidates = cands || [];
+  const query = document.getElementById('candidateFilter').value.toLowerCase().trim();
+  let shown = lastCandidates.filter(c => [c.title,c.company,c.location].join(' ').toLowerCase().includes(query));
+  if(document.getElementById('candidateSort').value === 'score') shown.sort((a,b) => (b.score ?? -1)-(a.score ?? -1));
+  document.getElementById('resultCount').textContent = `${shown.length} / ${lastCandidates.length} 个岗位`;
+  if(!shown.some(c => keyOf(c) === selectedKey)) selectedKey = null;
+  candListEl.innerHTML = shown.length ? shown.map(c => `<button type="button" class="opportunity-card ${keyOf(c) === selectedKey ? 'is-selected' : ''}" data-key="${esc(keyOf(c))}" aria-pressed="${keyOf(c) === selectedKey}"><span class="job-card-top"><span class="company-icon">${esc((c.company || '岗').slice(0,1))}</span><span class="score-label">${c.score == null ? '待评估' : esc(String(c.score)) + ' 匹配分'}</span></span><strong>${esc(c.title)}</strong><span>${esc(c.company || '公司待补充')}</span><span class="job-card-bottom">${esc(c.location || '地点待补充')}<b>${esc(c.salary || '')}</b></span></button>`).join('') : `<div class="work-empty"><span>⌕</span><h3>${lastCandidates.length ? '没有符合筛选的岗位' : '你的下一份机会，从这里开始'}</h3><p>${lastCandidates.length ? '试试其他职位、公司或城市关键词。' : '对话中发现的岗位会保留在这里，随时查看和继续处理。'}</p></div>`;
+  candListEl.querySelectorAll('[data-key]').forEach(b => b.onclick = () => { selectedKey=b.dataset.key; renderCandidates(lastCandidates); detailDialog.showModal(); });
+  const c=shown.find(c=>keyOf(c)===selectedKey);
+  inspector.hidden=!c;
 
-  function renderCandidates(cands) {
-    if (!candidateEl || !candListEl) return;
-    lastCandidates = cands || [];
-    if (!lastCandidates.length) {
-      candListEl.innerHTML = '';
-      if (candPlaceholderEl) candPlaceholderEl.hidden = false;
-      return;
-    }
-    if (candPlaceholderEl) candPlaceholderEl.hidden = true;
-
-    const total = lastCandidates.length;
-    const shown = candExpanded ? lastCandidates : lastCandidates.slice(0, PREVIEW_COUNT);
-    const toggle = total > PREVIEW_COUNT
-      ? `<button type="button" class="cand-toggle" onclick="toggleCandidates()">${candExpanded ? '收起' : `展开全部 ${total} 个`}</button>`
-      : '';
-
-    candListEl.innerHTML =
-      `<div class="cand-panel-head"><div class="cand-panel-title">当前候选<span>${total} 个</span></div>${toggle}</div>` +
-      shown.map(c => `
-        <div class="cand-row" data-idx="${c.index}">
-          <span class="cand-idx">${c.index}</span>
-          <span class="cand-name">${esc(c.title)}</span>
-          <span class="cand-meta">${esc(c.company || '')}${c.location ? ' · ' + esc(c.location) : ''}</span>
-          <span class="cand-score">${c.score != null ? c.score : '—'}</span>
-          <span class="cand-acts">
-            <button type="button" class="cand-btn" data-act="detail">详情</button>
-            <button type="button" class="cand-btn" data-act="tailor">定制</button>
-            <button type="button" class="cand-btn" data-act="apply">投递</button>
-          </span>
-          <div class="cand-jd" hidden>${esc(c.jd || '（没有抓到 JD 正文）')}</div>
-        </div>`).join('');
-
-    candListEl.querySelectorAll('.cand-btn').forEach(btn => {
-      btn.onclick = () => {
-        const row = btn.closest('.cand-row');
-        const idx = row.dataset.idx;
-        const act = btn.dataset.act;
-        if (act === 'detail') {
-          const jd = row.querySelector('.cand-jd');
-          jd.hidden = !jd.hidden;
-          btn.textContent = jd.hidden ? '详情' : '收起';
-        } else if (act === 'tailor') {
-          send('定制第 ' + idx + ' 个');
-        } else if (act === 'apply') {
-          send('投第 ' + idx + ' 个');
-        }
-      };
-    });
-  }
-
-  async function send(text) {
-    if (!text || !text.trim()) return;
-    input.value = '';
-    bubble('user', text.trim());
-    const dots = typing(text);
-
-    const body = new URLSearchParams();
-    body.set('text', text.trim());
-    body.set('resume_id', resumeId);
-    try {
-      const resp = await fetch('/chat/send', {method: 'POST', body});
-      const data = await resp.json();
-      dots.remove();
-      const wrap = bubble('agent', data.reply || '（没有回复）');
-      suggestions(wrap, data.suggestions);
-      renderCandidates(data.candidates);
-    } catch (err) {
-      dots.remove();
-      bubble('agent', '请求失败：' + err.message);
-    } finally {
-      // 双保险：任何情况下都清掉整屏遮罩，绝不让页面卡在「处理中」
-      const busy = document.getElementById('busy');
-      if (busy) busy.hidden = true;
-      const btn = form ? form.querySelector('button[type=submit]') : null;
-      if (btn) { btn.disabled = false; }
-    }
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-  }
-
-  // 初始化历史消息渲染
-  document.querySelectorAll('.msg-body[data-text]').forEach(el => {
-    el.innerHTML = renderText(el.dataset.text);
-  });
-  document.querySelectorAll('.sug-pill[data-send]').forEach(btn => {
-    btn.onclick = () => send(btn.dataset.send);
-  });
-  renderCandidates(INITIAL_CANDIDATES);
-  if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
-
-  // 表单提交走 fetch，不整页刷新
-  if (form) {
-    form.addEventListener('submit', e => {
-      e.preventDefault();
-      send(input.value);
-    });
-    input.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        send(input.value);
-      }
-    });
-  }
-
-  // 空对话时的开场建议
-  if (messagesEl && !messagesEl.querySelector('.msg')) {
-    const box = document.createElement('div');
-    box.className = 'onboarding';
-    box.innerHTML = '<div class="onboarding-title">你好，我是JobPilot。你可以这样说：</div>' +
-      '<div class="sugs">' + ['找北京的 AI 应用岗位', '定制是什么意思', '现在有什么', '看第 1 个的要求']
-        .map(s => `<button type="button" class="sug-pill" data-send="${s}">${s}</button>`).join('') + '</div>';
-    messagesEl.appendChild(box);
-    box.querySelectorAll('.sug-pill').forEach(b => b.onclick = () => send(b.dataset.send));
-  }
+  if(!c) {inspector.innerHTML=''; if(detailDialog.open) detailDialog.close(); return;}
+  inspector.innerHTML=`<div class="eyebrow">OPPORTUNITY BRIEF</div><h2>${esc(c.title)}</h2><p>${esc(c.company)}</p><div class="detail-tags"><span>${esc(c.location || '地点未提供')}</span><span>${esc(c.experience || '经验未提供')}</span></div><div class="detail-salary">${esc(c.salary || '薪资未提供')}</div><div class="detail-actions"><button type="button" class="btn" id="tailorJob">定制这份简历</button><button type="button" class="btn btn-ghost" id="applyJob">打开投递流程 ↗</button></div><p class="action-note">最终提交由你在招聘平台完成。</p><div class="detail-section-head"><h3>岗位要求</h3><button type="button" class="sug-pill" id="explainJob">✦ AI 分析匹配</button></div><div class="detail-jd">${esc(c.jd || '暂未获取完整岗位描述，可请副驾查看详情。')}</div>`;
+  document.getElementById('tailorJob').onclick=()=>{detailDialog.close();send('定制第 '+c.index+' 个');};
+  document.getElementById('applyJob').onclick=()=>{detailDialog.close();send('投第 '+c.index+' 个');};
+  document.getElementById('explainJob').onclick=()=>{detailDialog.close();send('第 '+c.index+' 个岗位适合我吗');};
+}
+async function send(text) {
+ if(sending || !input || !text.trim()) return;
+ sending=true; followReply=true; input.value=''; input.style.height='32px'; document.querySelector('.onboarding')?.remove();
+ bubble('user',text.trim()); const dots=typing(text);
+ const state=document.getElementById('pilotState'); state.textContent='◌ 正在处理你的请求…';
+ form.querySelector('button').disabled=true;
+ try {
+  const resp=await fetch('/chat/send',{method:'POST',body:new URLSearchParams({text:text.trim(),resume_id:resumeId})});
+  if(!resp.ok) throw new Error('服务返回 '+resp.status);
+  const data=await resp.json(); dots.remove();
+  renderCandidates(data.candidates);
+  state.textContent='正在显示回复…';
+  const reply = await revealReply(data.reply || '暂未获得回复，请重试。');
+  suggestions(reply,data.suggestions);
+  followLatestReply();
+  state.textContent='● 已完成，等待你的下一步';
+ } catch(err) {dots.remove(); bubble('agent','请求失败：'+err.message+'。可以重新发送。'); input.value=text;state.textContent='请求失败 · 请重试';}
+ finally {sending=false;form.querySelector('button').disabled=false;}
+}
+document.getElementById('candidateFilter').oninput=()=>renderCandidates(lastCandidates);
+document.getElementById('candidateSort').onchange=()=>renderCandidates(lastCandidates);
+document.querySelectorAll('.msg-body[data-text]').forEach(el=>el.innerHTML=renderText(el.dataset.text));
+document.querySelectorAll('[data-send]').forEach(b=>b.onclick=()=>send(b.dataset.send));
+renderCandidates(INITIAL_CANDIDATES);
+if(form) {
+ form.onsubmit=e=>{e.preventDefault();send(input.value);};
+ const resizeComposer = () => { input.style.height='auto'; input.style.height=Math.min(120,Math.max(32,input.scrollHeight))+'px'; };
+ input.addEventListener('input', resizeComposer);
+ input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send(input.value);}};
+ if(!messagesEl.querySelector('.msg')) {
+  const box=document.createElement('div');box.className='onboarding';
+  box.innerHTML='<span class="hero-symbol">✦</span><h2>今天，我们从哪里开始？</h2><p>可以一起探索岗位、梳理经历，或为一个心仪的机会准备简历。</p><div class="sugs"></div>';
+  ['找上海的 Python 开发岗位','帮我分析简历可以怎么改进','现在有什么岗位'].forEach(t=>{const b=document.createElement('button');b.type='button';b.className='sug-pill';b.textContent=t;b.onclick=()=>send(t);box.querySelector('.sugs').appendChild(b);});messagesEl.appendChild(box);
+ }
+ messagesEl.scrollTop = messagesEl.querySelector('.onboarding') ? 0 : messagesEl.scrollHeight;
+}
 </script>
-
 {% endblock %}

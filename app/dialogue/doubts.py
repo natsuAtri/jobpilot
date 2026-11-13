@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ..fields import field_issues
 from ..models import ResumeDoc
 from .gaps import analyze
 
@@ -73,6 +74,9 @@ def generate(doc: ResumeDoc) -> DoubtReport:
     for section in doc.sections:
         for index, item in enumerate(section.items):
             label = item.org or item.role or f"第 {index + 1} 条"
+
+            for n, question in enumerate(field_issues(section.type, item)):
+                report.doubts.append(Doubt(id=f"field-{section.type}-{index}-{n}", category="confirm", question=question, section=section.type, item=index))
 
             # 有职位没机构，或有机构没职位
             if item.org and not item.role and section.type in ("experience", "project"):

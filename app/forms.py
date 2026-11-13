@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 
+from .fields import normalize_doc
 from .models import Bullet, Item, ResumeDoc, Section
 
 SECTION_TYPES = {
@@ -83,7 +84,7 @@ def apply_form(doc: ResumeDoc, form) -> ResumeDoc:
 
     sections: list[Section] = []
     for si in sorted(sec_type):
-        section = Section(type=sec_type[si], order_index=len(sections))  # type: ignore[arg-type]
+        section = Section(type=sec_type[si], title=(form.get(f"s:{si}:title") or None), order_index=len(sections))  # type: ignore[arg-type]
         for ii in sorted(i for (s, i) in items if s == si):
             data = items[(si, ii)]
             item = Item(
@@ -128,4 +129,4 @@ def apply_form(doc: ResumeDoc, form) -> ResumeDoc:
     doc.email = profile["email"]
     doc.location = profile["location"]
     doc.sections = sections
-    return doc
+    return normalize_doc(doc)

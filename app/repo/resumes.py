@@ -9,6 +9,7 @@ import json
 from typing import Any
 
 from ..db import get_conn, now_local
+from ..fields import normalize_doc
 from ..models import Bullet, Item, ResumeDoc, Section
 
 
@@ -104,6 +105,7 @@ def _unique_title(conn, base: str) -> str:
 
 
 def replace_doc(resume_id: int, doc: ResumeDoc) -> None:
+    normalize_doc(doc)
     with get_conn() as conn:
         conn.execute("DELETE FROM resume_section WHERE resume_id = ?", (resume_id,))
         for s_index, section in enumerate(doc.sections):
@@ -210,7 +212,7 @@ def load_doc(resume_id: int) -> ResumeDoc | None:
                     )
                 section.items.append(item)
             doc.sections.append(section)
-    return doc
+    return normalize_doc(doc)
 
 
 def list_resumes() -> list[dict[str, Any]]:

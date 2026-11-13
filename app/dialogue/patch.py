@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from typing import Literal, cast
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from ..fields import normalize_doc
 from ..models import Bullet, Item, ResumeDoc, Section, SectionType
 
 PROFILE_FIELDS = {"name", "phone", "email", "location", "intents"}
@@ -30,6 +31,8 @@ class Patch(BaseModel):
     role: str | None = None
     start: str | None = None
     end: str | None = None
+    location: str | None = None
+    meta: dict[str, str] = Field(default_factory=dict)
     # add_bullet / set_meta
     text: str | None = None
     key: str | None = None
@@ -40,7 +43,7 @@ class Patch(BaseModel):
                      "location": "城市", "intents": "求职意向"}
             return f"基本信息 · {names.get(self.field or '', self.field)} → {self.value}"
         if self.op == "add_item":
-            bits = [x for x in (self.org, self.role, self.start, self.end) if x]
+            bits = [x for x in (self.org, self.role, self.start, self.end, self.location, *[f"{k}：{v}" for k,v in self.meta.items()]) if x]
             return f"新增{_section_cn(self.section)}条目：{' / '.join(bits)}"
         if self.op == "add_bullet":
             return f"新增要点：{self.text}"
@@ -133,6 +136,8 @@ def apply_patches(doc: ResumeDoc, patches: list[Patch]) -> tuple[list[str], list
                         role=(patch.role or "").strip() or None,
                         start=(patch.start or "").strip() or None,
                         end=(patch.end or "").strip() or None,
+                        location=patch.location,
+                        meta=dict(patch.meta),
                         order_index=len(section.items),
                     )
                 )
@@ -175,4 +180,5 @@ def apply_patches(doc: ResumeDoc, patches: list[Patch]) -> tuple[list[str], list
         except PatchError as exc:
             rejected.append(f"{patch.describe()} —— {exc}")
 
+    normalize_doc(doc)
     return applied, rejected

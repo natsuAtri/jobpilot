@@ -18,7 +18,7 @@ from . import __version__
 from .agent import tools as _agent_tools  # noqa: E402
 from .config import STATIC_DIR, ensure_dirs
 from .db import migrate
-from .routes import apply, chat, dialogue, generate, jobs, pages, personal, resumes
+from .routes import apply, chat, dialogue, generate, jobs, pages, personal, resumes, settings
 from .templating import asset_version
 
 _registry_problems = _agent_tools.validate()
@@ -95,3 +95,4 @@ app.include_router(generate.router)
 app.include_router(personal.router)
 app.include_router(chat.router)
 app.include_router(apply.router)
+app.include_router(settings.router)

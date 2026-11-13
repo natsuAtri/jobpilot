@@ -36,6 +36,13 @@ async def personal_save(key: str = Form(...), value: str = Form("")):
     return RedirectResponse("/personal", status_code=303)
 
 
+@router.post("/personal/save")
+async def personal_save_all(request: Request):
+    form = await request.form()
+    personal.save_fields({key: str(form[key]) for key in personal.FIELD_LABELS if key in form})
+    return RedirectResponse("/personal?msg=资料已保存", status_code=303)
+
+
 @router.post("/personal/photo")
 async def upload_photo(photo: UploadFile = File(...)):
     if photo.content_type not in ALLOWED_PHOTO_TYPES:

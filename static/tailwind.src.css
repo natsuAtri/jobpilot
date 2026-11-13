@@ -1066,7 +1066,7 @@ details.card[open] > summary { margin-bottom: 6px; }
   .icon-btn:hover { background: var(--tint); color: var(--ink); }
 
   /* ---------- 表单 ---------- */
-  input[type=text], input[type=email], input[type=url], input[type=search],
+  input[type=text], input[type=tel], input[type=email], input[type=url], input[type=search],
   input[type=number], input[type=password], input[type=date], input:not([type]),
   select, textarea {
     width: 100%; min-width: 0;

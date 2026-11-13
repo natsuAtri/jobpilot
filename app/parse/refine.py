@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import cast
 
+from ..fields import SEMANTICS, normalize_doc
 from ..llm import client
 from ..models import Bullet, Item, ResumeDoc, Section, SectionType
 from .pdf import PageText, to_prompt_text
@@ -63,11 +64,14 @@ SYSTEM = """你在做简历结构化。给你的是 PDF 的视觉行（格式 `y
 规则：
 1. 姓名取顶部字号最大的中文姓名，不要取「个人简历」这类标题。
 2. 章节按原顺序，type 只能从给定枚举里选；识别不了的归 other。
-3. 教育章节：org=学校，role=学位（硕士/学士/本科…），meta["专业"]=专业。
+3. 教育章节：org=学校，role=学历（本科/硕士研究生等），学位单独放 meta["学位"]，meta["专业"]=专业。
 4. 去掉装饰符号（. ⚫ ➢ 等）、去掉重复的标题文字。
 5. 每条要点独立成一条，不要合并；不要把一条要点拆成两条。
 6. 原文没有的信息不要编造，留空字符串。
 只输出 JSON。"""
+
+
+SYSTEM += "\n" + SEMANTICS
 
 
 def _to_doc(data: dict, fallback: ResumeDoc) -> ResumeDoc:
@@ -77,6 +81,7 @@ def _to_doc(data: dict, fallback: ResumeDoc) -> ResumeDoc:
     doc.email = (data.get("email") or fallback.email or "").strip()
     doc.location = (data.get("location") or fallback.location or "").strip()
     doc.links = dict(fallback.links)
+    doc.intents = fallback.intents
 
     for raw in (data.get("sections") or []):
         if not isinstance(raw, dict):
@@ -94,6 +99,7 @@ def _to_doc(data: dict, fallback: ResumeDoc) -> ResumeDoc:
                 role=(raw_item.get("role") or "").strip() or None,
                 start=(raw_item.get("start") or "").strip() or None,
                 end=(raw_item.get("end") or "").strip() or None,
+                location=(raw_item.get("location") or "").strip() or None,
                 meta={str(k): str(v) for k, v in meta.items() if v},
                 order_index=ri,
             )
@@ -105,7 +111,7 @@ def _to_doc(data: dict, fallback: ResumeDoc) -> ResumeDoc:
                 section.items.append(item)
         if section.items:
             doc.sections.append(section)
-    return doc
+    return normalize_doc(doc)
 
 
 async def refine(pages: list[PageText], rule_doc: ResumeDoc) -> ResumeDoc:
@@ -131,4 +137,4 @@ async def refine(pages: list[PageText], rule_doc: ResumeDoc) -> ResumeDoc:
     refined.phone = refined.phone or rule_doc.phone
     refined.email = refined.email or rule_doc.email
     refined.warnings = list(rule_doc.warnings)
-    return refined
+    return normalize_doc(refined)

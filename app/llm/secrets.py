@@ -8,8 +8,11 @@ from __future__ import annotations
 import json
 import os
 import stat
+import threading
 
 from ..config import SECRETS_PATH, ensure_dirs
+
+_lock = threading.RLock()
 
 
 def _read() -> dict[str, str]:
@@ -24,22 +27,29 @@ def _read() -> dict[str, str]:
 
 def _write(data: dict[str, str]) -> None:
     ensure_dirs()
-    SECRETS_PATH.write_text(
+    temporary = SECRETS_PATH.with_suffix('.json.tmp')
+    temporary.write_text(
         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     try:  # 仅 POSIX 有意义；Windows 上忽略
-        os.chmod(SECRETS_PATH, stat.S_IRUSR | stat.S_IWUSR)
+        os.chmod(temporary, stat.S_IRUSR | stat.S_IWUSR)
     except OSError:
         pass
+    os.replace(temporary, SECRETS_PATH)
 
 
 def set_secret(ref: str, value: str) -> None:
-    data = _read()
-    if value:
-        data[ref] = value
-    else:
-        data.pop(ref, None)
-    _write(data)
+    with _lock:
+        data = _read()
+        if value:
+            data[ref] = value
+        else:
+            data.pop(ref, None)
+        _write(data)
+
+
+def get_local_secret(ref: str) -> str | None:
+    return _read().get(ref)
 
 
 def get_secret(ref: str | None) -> str | None:
@@ -60,9 +70,10 @@ def get_secret(ref: str | None) -> str | None:
 def delete_secret(ref: str | None) -> None:
     if not ref:
         return
-    data = _read()
-    if data.pop(ref, None) is not None:
-        _write(data)
+    with _lock:
+        data = _read()
+        if data.pop(ref, None) is not None:
+            _write(data)
 
 
 def mask(value: str | None, keep: int = 4) -> str:

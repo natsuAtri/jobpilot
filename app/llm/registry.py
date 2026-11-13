@@ -130,29 +130,23 @@ def set_binding(task: str, provider_id: int, model: str = "", params: dict | Non
 
 
 def configured() -> bool:
-    """是否通过 .env 配好了模型。"""
-    import os
-
-    return bool(
-        (os.environ.get("RA_LLM_BASE_URL") or "").strip()
-        and (os.environ.get("RA_LLM_API_KEY") or "").strip()
-        and (os.environ.get("RA_LLM_MODEL") or "").strip()
-    )
+    from .settings import load
+    config = load()
+    return all(config.get(k) for k in ('base_url', 'model', 'api_key'))
 
 
 def resolve(task: str) -> tuple[Provider, str]:
     """把内部任务解析成 (厂商, 模型)。
 
-    现在统一走 .env 配置：RA_LLM_BASE_URL / RA_LLM_API_KEY / RA_LLM_MODEL。
+    页面保存的本地配置优先，没有页面配置时沿用 .env。
     task 参数保留，方便以后需要按任务分档时再扩展。
     """
-    env_provider = _env_provider()
-    if env_provider is None:
-        raise LookupError(
-            "还没有配置模型：请在项目根目录的 .env 里填入 "
-            "RA_LLM_BASE_URL / RA_LLM_API_KEY / RA_LLM_MODEL"
-        )
-    return env_provider
+    from .settings import load
+    config = load()
+    if not all(config.get(k) for k in ('base_url', 'model', 'api_key')):
+        raise LookupError("还没有配置模型，请到「模型设置」填写服务地址、模型名称和 API Key")
+    return Provider(id=0, label=config['source'], base_url=config['base_url'], api_key_ref=None,
+                    models=[config['model']], api_key=config['api_key']), config['model']
 
 
 def _env_provider() -> tuple[Provider, str] | None:

@@ -1,0 +1,21 @@
+﻿{% extends "base.html" %}
+{% block title %}模型设置 · JobPilot{% endblock %}
+{% block content %}
+<div class="settings-page profile-content">
+  <div class="editor-head"><div><div class="eyebrow">MODEL SETTINGS</div><h1 class="page-title">模型设置</h1><p class="muted">连接你使用的 AI 模型，供对话、简历解析和定制使用。</p></div></div>
+  <section class="card">
+    <div class="settings-heading"><h2>模型连接</h2><span class="tag" id="configStatus">{{ '已配置' if has_key and base_url and model else '未配置' }}</span></div>
+    <p class="hint" id="configSource">{{ '当前使用' + source if has_key and base_url and model else '填写支持 Chat Completions 与工具调用的兼容服务。' }}</p>
+    <form id="modelSettings" data-busy="skip" autocomplete="off">
+      <div class="profile-fields field-grid">
+        <label>服务地址<input type="url" name="base_url" value="{{ base_url }}" placeholder="https://你的服务地址/v1" required maxlength="2000" spellcheck="false"><small class="hint">填写服务商提供的 API Base URL。</small></label>
+        <label>模型名称<input type="text" name="model" value="{{ model }}" placeholder="填写服务商提供的模型 ID" required maxlength="200" spellcheck="false"><small class="hint">请使用支持工具调用的对话模型。</small></label>
+        <label class="wide">API Key<span class="key-entry"><input type="password" name="api_key" id="apiKey" value="" placeholder="{{ '已配置；留空保留当前 Key' if has_key else '粘贴 API Key' }}" autocomplete="new-password" spellcheck="false" maxlength="8192"><button type="button" class="btn btn-ghost" id="toggleKey" aria-label="显示输入的 API Key" aria-pressed="false">显示</button></span><small class="hint">Key 仅保存在本机，调用 AI 时发送至上述服务地址。已保存的 Key 不会回显。</small></label>
+      </div>
+      <div class="settings-actions"><button class="btn" type="submit">保存配置</button><button class="btn btn-ghost" type="button" id="testConnection">测试连接</button></div>
+      <p id="settingsMessage" class="hint" role="status" aria-live="polite">测试连接会发送一条简短测试消息，不包含简历内容。</p>
+    </form>
+  </section>
+</div>
+<script src="/static/settings.js?v={{ asset_version() }}"></script>
+{% endblock %}

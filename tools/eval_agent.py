@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent.parent
@@ -82,6 +83,34 @@ CASES: list[dict] = [
 ]
 
 
+SEMANTIC_CASES = [
+    {"text": "找上海适合我的实习岗位", "tools": {"search_jobs"}},
+    {"text": "找岗位，不用分析", "tools": {"search_jobs"}},
+    {"text": "先给我找些适合的实习机会，分析以后再说", "tools": {"search_jobs"}},
+    {"text": "找 3 个和我简历匹配的岗位", "tools": {"search_jobs"}},
+    {"text": "找几个实习岗位，再比较哪个更适合我", "tools": {"search_jobs", "judge_fit"}},
+    {"text": "先别找新岗位，分析一下第二个", "tools": {"judge_fit"}},
+    {"text": "这个适合我吗", "tools": {"judge_fit"}, "state": {"last_cid": "c2"}},
+    {"text": "第三个呢", "tools": {"judge_fit"}, "state": {"last_action": "judge", "last_cid": "c2", "last_user_text": "分析第二个适不适合我"}},
+]
+
+HISTORY_STATE = {
+    "goal": {"keyword": "AI开发 实习", "city": "杭州", "job_type": "intern", "match_resume": True, "min_score": 70, "count": 5},
+    "active_search_id": "hangzhou", "candidates": [dict(c, location="杭州") for c in CANDIDATES],
+    "search_history": [
+        {"id": "shanghai", "created_at": "2026-11-14T10:00:00", "goal": {"keyword": "AI开发 实习", "city": "上海", "job_type": "intern", "min_score": 70, "count": 5}, "candidates": [dict(c, location="上海") for c in CANDIDATES]},
+        {"id": "hangzhou", "created_at": "2026-11-14T11:00:00", "goal": {"keyword": "AI开发 实习", "city": "杭州"}, "candidates": [dict(c, location="杭州") for c in CANDIDATES]},
+    ]
+}
+HISTORY_CASES = [
+    {"text": "上次上海的岗位呢", "tools": {"recall_search"}, "state": HISTORY_STATE},
+    {"text": "先不搜新的，把之前上海那批再给我看看", "tools": {"recall_search"}, "state": HISTORY_STATE},
+    {"text": "上海重新搜一批实习岗位", "tools": {"search_jobs"}, "state": HISTORY_STATE},
+    {"text": "换深圳看看，其他条件不变", "tools": {"search_jobs"}, "state": HISTORY_STATE},
+    {"text": "之前成都的岗位呢", "tools": {"recall_search"}, "state": HISTORY_STATE},
+]
+
+
 def setup() -> int:
     migrate()
     doc = ResumeDoc(name="张三", intents="AI 应用开发")
@@ -108,6 +137,19 @@ def build_stubs() -> list[str]:
 
     def fake_run_tool(name, args, state, resume_id, utterance=""):
         calls.append(name)
+        if name == "recall_search":
+            return chat._tool_recall(args, state, resume_id, utterance)
+        if name == "search_jobs":
+            return ToolResult(True, "search", "已找到候选", {"candidates": [
+                {"index": i, "title": c["title"] + ("实习生" if "实习" in utterance else ""), "company": c["company"],
+                 "location": args.get("city") or c["location"], "score": c["score"]}
+                for i, c in enumerate(CANDIDATES, 1)]})
+        if name == "judge_fit":
+            indices = args.get("indices") or [args.get("index") or 1]
+            return ToolResult(True, "judge", "已分析候选", {"results": [
+                {"index": i, "title": CANDIDATES[i-1]["title"], "verdict": "可以尝试",
+                 "reasons": ["项目经历相关"], "risks": ["需要补充工程经验"], "score": CANDIDATES[i-1]["score"]}
+                for i in indices if 1 <= i <= len(CANDIDATES)]})
         return ToolResult(True, TOOL_INTENT.get(name, "chat"),
                           f"[桩] 已执行 {name} {args}", {"tool": name, "args": args})
 
@@ -127,14 +169,15 @@ def main(argv: list[str]) -> int:
         return 2
 
     passed = 0
-    for case in CASES:
+    cases = HISTORY_CASES if "--history-only" in argv else SEMANTIC_CASES if "--semantic-only" in argv else CASES + SEMANTIC_CASES + HISTORY_CASES
+    for case in cases:
         text = case["text"]
         expected = set(case["tools"])
         mode = case.get("mode", "exact")
         forbid = set(case.get("forbid") or ())
 
-        state = dict(BASE_STATE)
-        state.update(case.get("state") or {})
+        state = deepcopy(BASE_STATE)
+        state.update(deepcopy(case.get("state") or {}))
         state["resume_id"] = resume_id
         conv.set_state(conversation_id, state)
         conv.clear_messages(conversation_id)
@@ -153,6 +196,9 @@ def main(argv: list[str]) -> int:
             ok = got == expected
         if ok and case.get("reply_must"):
             ok = bool(re.search(case["reply_must"], out.get("reply") or ""))
+        if case in SEMANTIC_CASES and expected == {"search_jobs"}:
+            # Unrequested analysis can also appear in prose without a tool call.
+            ok = ok and not re.search(r"优势[：:]|差距[：:]|劣势[：:]|适配分析|匹配分析|适配度分析", out.get("reply") or "")
         passed += ok
 
         if verbose or not ok:
@@ -161,7 +207,7 @@ def main(argv: list[str]) -> int:
             if verbose:
                 print(f"      回复：{(out.get('reply') or '')[:110]}")
 
-    total = len(CASES)
+    total = len(cases)
     print(f"\n工具选择正确率：{passed}/{total} = {passed / total * 100:.0f}%")
     return 0 if passed == total else 1
 

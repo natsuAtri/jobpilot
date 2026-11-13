@@ -231,6 +231,12 @@ async def ping(provider_id: int, model: str | None = None) -> str:
     if provider is None:
         raise LLMError("厂商不存在")
 
+    return await ping_provider(provider, model)
+
+
+async def ping_provider(provider: registry.Provider, model: str | None = None) -> str:
+    """Test an explicit configuration without saving it or sending resume content."""
+
     use_model = model or (provider.models[0] if provider.models else "")
     if not use_model:
         raise LLMError("请先填写至少一个模型名")

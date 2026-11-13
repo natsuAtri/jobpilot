@@ -1,71 +1,22 @@
 {% extends "base.html" %}
-{% block title %}生成定制简历 · {{ job.title }}
-<script>
-  // 终审页的按钮走 fetch，就地更新，不整页刷新（否则每点一次都要重新下滑）
-  (function () {
-    function applyState(item) {
-      const el = document.getElementById('item-' + item.id);
-      if (!el) return;
-      const badge = (name) => el.querySelector('[data-badge="' + name + '"]');
-      const acc = badge('accepted'), rej = badge('rejected'), man = badge('manual');
-      if (acc) acc.hidden = item.accepted !== 1;
-      if (rej) rej.hidden = !(item.accepted === 0 && !item.manual);
-      if (man) man.hidden = !item.manual;
-      if (item.manual) {
-        const ta = el.querySelector('textarea[name="text"]');
-        if (ta) ta.value = item.manual;
-      }
-    }
+{% block title %}定制简历终审 · {{ job.title }}
 
-    function updateCounter(data) {
-      if (data.accepted == null) return;
-      const counter = document.getElementById('acceptedCount');
-      if (counter) counter.textContent = '已采用 ' + data.accepted + ' 条';
-      const saveBtn = document.getElementById('saveBtn');
-      if (saveBtn) saveBtn.disabled = data.accepted === 0;
-    }
-
-    document.querySelectorAll('form.gen-ajax').forEach((form) => {
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const btn = form.querySelector('button[type=submit]');
-        const old = btn ? btn.textContent : '';
-        if (btn) { btn.disabled = true; btn.textContent = '处理中…'; }
-        try {
-          const resp = await fetch(form.action, {
-            method: 'POST',
-            body: new FormData(form),
-            headers: { 'X-Requested-With': 'fetch' },
-          });
-          if (!resp.ok) throw new Error('HTTP ' + resp.status);
-          const data = await resp.json();
-          (data.items || []).forEach(applyState);
-          updateCounter(data);
-        } catch (err) {
-          form.submit();
-        } finally {
-          if (btn) { btn.disabled = false; btn.textContent = old; }
-        }
-      });
-    });
-  })();
-</script>
 {% endblock %}
 {% block content %}
 
 <div class="editor-head">
   <div>
-    <h1 class="page-title">生成定制简历</h1>
+    <h1 class="page-title">定制简历终审</h1>
     <div class="muted small">{{ job.title }} · 起草 agent 改写、评审 agent 对账、四道闸门把关，最后由你终审。</div>
   </div>
   <div class="head-actions">
-    <a class="btn btn-ghost btn-sm" href="/jobs/{{ job.id }}">回岗位</a>
+    <a class="btn btn-ghost btn-sm" href="/chat">返回 Agent</a>
   </div>
 </div>
 
 {% if err %}<div class="banner banner-bad">{{ err }}</div>{% endif %}
 {% if pending_steps %}
-<div class="banner banner-warn">上次生成中断了，已完成 {{ pending_steps }} 步。点「重新生成」会从断点继续，已完成的步骤不会重复调用模型。</div>
+<div class="banner banner-warn">上次生成中断了，已完成 {{ pending_steps }} 步。回到 Agent 对话说明继续定制，已完成的步骤可从检查点恢复。</div>
 {% endif %}
 
 {% if not resumes %}
@@ -75,28 +26,7 @@
 </div>
 {% else %}
 
-<section class="card">
-  <form method="post" action="/jobs/{{ job.id }}/generate" class="inline-form" data-busy="生成中：双 agent 改写 + 评审，约 10–30 秒…">
-    <label style="width:240px">用哪份简历
-      <select name="resume_id">
-        {% for r in resumes %}
-          <option value="{{ r.id }}" {{ 'selected' if r.id == resume_id else '' }}>{{ r.title }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <button class="btn btn-sm" type="submit">{{ '重新生成' if items else '开始生成' }}</button>
-    {% if items %}<span class="muted small">共 {{ items | length }} 条候选</span>{% endif %}
-  </form>
-
-  {% if items %}
-  <form method="post" action="/jobs/{{ job.id }}/generate/opinion" class="inline-form" style="margin-top:12px" data-busy="按意见重新起草中，约 10–30 秒…">
-    <input type="hidden" name="resume_id" value="{{ resume_id }}">
-    <label style="flex:1">有修改意见？直接说<input name="opinion"
-        placeholder="如：突出 Python 相关经历，弱化手语项目"></label>
-    <button class="btn btn-sm" type="submit">按意见改一轮</button>
-  </form>
-  {% endif %}
-</section>
+<section class="card"><p class="muted">这里仅用于审核和确认修改。需要重新定制或调整方向，请回到 Agent 对话提出要求。</p>{% if not items and not suggestions %}<p>暂无可审核的改动。请回到对话查看任务状态，或告诉 Agent 为这个岗位定制简历。</p>{% endif %}<a class="btn btn-ghost btn-sm" href="/chat">返回 Agent 对话</a></section>
 
 {% if suggestions %}
 <section class="card card-accent">
@@ -112,15 +42,6 @@
             data-section="{{ s.section or 'project' }}">写进简历</button>
   </div>
   {% endfor %}
-</section>
-{% elif items %}
-<section class="card">
-  <h2>优化建议 · 该补什么</h2>
-  <p class="hint">还没有针对这个岗位做分析。让 agent 看一眼 JD 和你的简历，就能告诉你简历该补什么（只建议补，不替你编）。</p>
-  <form method="post" action="/jobs/{{ job.id }}/generate/suggest/regen" data-busy="正在分析 JD 与简历，约 5–10 秒…">
-    <input type="hidden" name="resume_id" value="{{ resume_id }}">
-    <button class="btn btn-sm" type="submit">让 agent 分析</button>
-  </form>
 </section>
 {% endif %}
 
@@ -225,7 +146,7 @@
 
   <form method="post" action="/jobs/{{ job.id }}/generate/save" class="tailor-save">
     <input type="hidden" name="resume_id" value="{{ resume_id }}">
-    <button class="btn" type="submit" id="saveBtn" {{ 'disabled' if accepted == 0 }}>生成最终简历</button>
+    <button class="btn" type="submit" id="saveBtn" {{ 'disabled' if accepted == 0 }}>确认并保存定制版</button>
     <span class="muted small">采用「已采用」或「已手动修改」的内容，生成一份新的定制简历，不影响原简历。</span>
   </form>
 </section>
@@ -283,4 +204,5 @@
     });
   })();
 </script>
+
 {% endblock %}

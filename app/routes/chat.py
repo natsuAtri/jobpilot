@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from ..agent import chat as chat_agent
@@ -36,16 +36,20 @@ def _public_candidates(conversation_id: int) -> list[dict]:
 
 @router.get("/chat")
 async def chat_page(request: Request):
-    conversation_id = conv.get_active()
     resumes = resume_repo.list_resumes()
+    selected = request.cookies.get("jp-resume")
+    current = next((r for r in resumes if str(r["id"]) == selected), resumes[0] if resumes else None)
+    conversation_id = conv.get_for_resume(int(current["id"])) if current else None
     return templates.TemplateResponse(
         request, "chat.html",
         {
             "active": "chat",
-            "messages": conv.list_messages(conversation_id),
-            "candidates": _public_candidates(conversation_id),
-            "resume_id": resumes[0]["id"] if resumes else None,
+            "messages": conv.list_messages(conversation_id) if conversation_id else [],
+            "candidates": _public_candidates(conversation_id) if conversation_id else [],
+            "resume_id": current["id"] if current else None,
             "has_resume": bool(resumes),
+            "current_resume": current,
+            "resumes": resumes,
         },
     )
 
@@ -73,7 +77,9 @@ async def chat_send_json(text: str = Form(...), resume_id: int = Form(...)):
     text = text.strip()
     if not text:
         return JSONResponse({"reply": "", "suggestions": [], "candidates": []})
-    conversation_id = conv.get_active()
+    if resume_repo.load_doc(resume_id) is None:
+        raise HTTPException(404, "简历不存在，请刷新后重新选择")
+    conversation_id = conv.get_for_resume(resume_id)
     return JSONResponse(await _run_turn(conversation_id, text, resume_id))
 
 
@@ -81,15 +87,28 @@ async def chat_send_json(text: str = Form(...), resume_id: int = Form(...)):
 async def chat_send(text: str = Form(...), resume_id: int = Form(...)):
     """无 JS 时的回退：整页提交。"""
     text = text.strip()
-    conversation_id = conv.get_active()
+    if resume_repo.load_doc(resume_id) is None:
+        raise HTTPException(404, "简历不存在")
+    conversation_id = conv.get_for_resume(resume_id)
     if text:
         await _run_turn(conversation_id, text, resume_id)
     return RedirectResponse("/chat", status_code=303)
 
 
+@router.post("/chat/resume")
+async def select_resume(resume_id: int = Form(...)):
+    if resume_repo.load_doc(resume_id) is None:
+        raise HTTPException(404, "简历不存在，请刷新后重新选择")
+    response = RedirectResponse("/chat", status_code=303)
+    response.set_cookie("jp-resume", str(resume_id), max_age=31536000, httponly=True, samesite="lax")
+    return response
+
+
 @router.post("/chat/clear")
-async def chat_clear():
-    conversation_id = conv.get_active()
+async def chat_clear(resume_id: int = Form(...)):
+    if resume_repo.load_doc(resume_id) is None:
+        raise HTTPException(404, "简历不存在")
+    conversation_id = conv.get_for_resume(resume_id)
     conv.clear_messages(conversation_id)
     conv.set_state(conversation_id, {})
     return RedirectResponse("/chat", status_code=303)

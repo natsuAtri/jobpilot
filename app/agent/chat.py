@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import threading
@@ -27,6 +28,7 @@ from . import goal as goal_mod
 from . import intent as intent_mod
 from . import judge as judge_mod
 from . import plan as plan_mod
+from . import search_history
 from . import tools as tools_mod
 from . import verify as verify_mod
 from .tools import ToolResult
@@ -189,8 +191,11 @@ def _handle_locked(conversation_id: int, text: str, resume_id: int) -> dict:
     state.setdefault("last_cid", None)
     state["performed"] = []
     _ensure_cids(state)
+    search_history.save_current(state)
 
-    intent = fast_intent(text)
+    progress_question = bool(re.search(r"(定制|生成|改写).*(好了|好了吗|完成|进度|结果|怎么样|看一下|看看|链接|多久)", text))
+    progress_question = progress_question or bool(state.get("queue") and re.fullmatch(r"(?:现在)?(?:好了吗|完成了吗|做完了吗|给我看一下|结果呢|进度呢)[？?！!。 ]*", text))
+    intent = intent_mod.Intent("generation_status", {}) if progress_question else fast_intent(text)
     if intent is None:
         # 写操作必须由用户显式发起：先认「投好了」这类记录意图，别丢给模型
         guess = intent_mod.classify(text)
@@ -206,8 +211,12 @@ def _handle_locked(conversation_id: int, text: str, resume_id: int) -> dict:
         if result is None:
             fallback = intent_mod.classify(text)
             trace.record("fallback", "agent", result={"intent": fallback.name})
-            reply = _dispatch(fallback, text, state, resume_id)
-            used = fallback.name
+            if fallback.name == "search":
+                reply = "这次暂时无法判断你要找回历史岗位还是发起新搜索，已有岗位已保留，请稍后再试。"
+                used = "chat"
+            else:
+                reply = _dispatch(fallback, text, state, resume_id)
+                used = fallback.name
         else:
             reply, used = result
 
@@ -219,6 +228,7 @@ def _handle_locked(conversation_id: int, text: str, resume_id: int) -> dict:
         trace.record("verify", used, args={"issues": issues},
                      result={"reply": (reply or "")[:200]})
     trace.record("result", used, result={"chars": len(reply or ""), "reply": (reply or "")[:200]})
+    search_history.save_current(state)
     conv.set_state(conversation_id, state)
     return {"reply": reply, "intent": used,
             "suggestions": SUGGESTIONS.get(used, [])}
@@ -243,6 +253,8 @@ def _dispatch(intent, text: str, state: dict, resume_id: int) -> str:
     """把意图落到具体动作上（快路径与工具循环共用）。"""
     name = intent.name
     params = intent.params
+    if name == "generation_status":
+        return _generation_status(state, resume_id, text)
     if name == "search":
         return _do_search(state, text, resume_id, params)
     if name == "more":
@@ -275,6 +287,12 @@ def _dispatch(intent, text: str, state: dict, resume_id: int) -> str:
 def _context_block(state: dict, resume_id: int) -> str:
     """给模型的「当前状态」：候选、上次动作、简历摘要。"""
     lines = ["# 当前状态"]
+    lines.append("当前搜索条件：" + json.dumps(state.get("goal") or {}, ensure_ascii=False))
+    records = search_history.summaries(state)
+    if records:
+        lines.append("# 历史搜索索引（回看时调用 recall_search；不是重新搜索）")
+        lines.append(json.dumps(records[-20:], ensure_ascii=False))
+        lines.append("更早的记录可以用 recall_search 的城市或关键词查询。")
     candidates = state.get("candidates") or []
     if candidates:
         lines.append(f"候选 {len(candidates)} 个（序号从 1 开始）：")
@@ -286,6 +304,12 @@ def _context_block(state: dict, resume_id: int) -> str:
             lines.append(f"  …还有 {len(candidates) - 10} 个")
     else:
         lines.append("候选：暂无（还没搜索过岗位）")
+    focused = next((c for c in candidates if c.get("cid") == state.get("last_cid")), None)
+    if focused:
+        lines.append(f"当前讨论的岗位：第 {_index_of(state, focused)} 个「{focused['title']}」；用户说‘这个’时优先指它。")
+    if state.get("queue"):
+        lines.append("# 定制任务实际状态（以此为准，不要根据历史提议推测）")
+        lines.append(_generation_status(state, resume_id))
     if state.get("last_action"):
         lines.append(f"上一轮动作：{state['last_action']}")
     if state.get("last_user_text"):
@@ -305,10 +329,10 @@ def _history(conversation_id: int) -> list[dict]:
         return []
     out: list[dict] = []
     for msg in messages:
-        role = msg.get("role")
+        role = "assistant" if msg.get("role") == "agent" else msg.get("role")
         content = (msg.get("content") or "").strip()
         if role in ("user", "assistant") and content:
-            out.append({"role": role, "content": content[:300]})
+            out.append({"role": role, "content": content[:2000]})
     return out
 
 
@@ -346,6 +370,10 @@ def _search_data(state: dict, before: int, params: dict | None = None) -> dict:
         "added": max(0, len(candidates) - before),
         "keyword": goal.get("keyword") or params.get("keyword") or "",
         "city": goal.get("city") or params.get("city") or "",
+        "job_type": goal.get("job_type", "any"),
+        "match_resume": goal.get("match_resume", False),
+        "requested_count": goal.get("count", 5),
+        "search_id": state.get("active_search_id"),
         "note": state.get("last_search_note") or "",
     }
 
@@ -353,14 +381,36 @@ def _search_data(state: dict, before: int, params: dict | None = None) -> dict:
 # ---------------------------------------------------------------- 工具处理器
 # 每个处理器只负责「执行 + 组装 data」，schema / intent / 绑定关系都在 tools.py。
 def _tool_search(args: dict, state: dict, resume_id: int, utterance: str) -> ToolResult:
-    before = len(state.get("candidates") or [])
-    params = {"keyword": args.get("keyword") or "", "city": args.get("city") or ""}
-    if args.get("min_score"):
+    before = 0  # A new search replaces the list; its results are not additions to the old list.
+    params = {"keyword": args.get("keyword") or ""}
+    if "city" in args:
+        params["city"] = args["city"] or ""
+    elif (state.get("goal") or {}).get("city"):
+        params["city"] = state["goal"]["city"]
+    if args.get("min_score") is not None:
         params["min_score"] = int(args["min_score"])
     if args.get("count"):
         params["count"] = int(args["count"])
-    text = _do_search(state, params["keyword"], resume_id, params)
+    for key in ("job_type", "match_resume"):
+        if key in args:
+            params[key] = args[key]
+    text = _do_search(state, utterance, resume_id, params)
     return ToolResult(True, "search", text, _search_data(state, before, params))
+
+
+def _tool_recall(args: dict, state: dict, resume_id: int, utterance: str) -> ToolResult:
+    record = search_history.restore(state, args.get("search_id") or "", args.get("city") or "", args.get("keyword") or "")
+    if record is None:
+        return ToolResult(False, "recall", "没有保存到对应的历史岗位列表，无法准确恢复；没有重新搜索。", {
+            "reason": "history_not_found", "searched_again": False,
+            "message": "没有匹配的完整记录，可能未保存或被旧版覆盖。请说明记录缺失，不要断言曾经搜过，也不要用新搜索冒充旧结果。",
+            "available_searches": search_history.summaries(state)[-20:],
+        }, error_kind="history_not_found")
+    candidates = state.get("candidates") or []
+    data = _search_data(state, len(candidates))
+    data.update({"restored": True, "searched_again": False, "created_at": record["created_at"],
+                 "note": "这是当时保存的列表和分数，未重新搜索，也未核实岗位目前是否仍在招聘。"})
+    return ToolResult(True, "recall", "已找回上次保存的岗位：\n" + "\n".join(_list_candidates(candidates)), data)
 
 
 def _tool_more(args: dict, state: dict, resume_id: int, utterance: str) -> ToolResult:
@@ -478,6 +528,7 @@ def _tool_apply(args: dict, state: dict, resume_id: int, utterance: str) -> Tool
 
 _TOOL_HANDLERS: dict[str, tools_mod.Handler] = {
     "search_jobs": _tool_search,
+    "recall_search": _tool_recall,
     "more_jobs": _tool_more,
     "exclude_jobs": _tool_exclude,
     "ask_job_detail": _tool_detail,
@@ -556,10 +607,13 @@ async def _agent_turn_async(conversation_id: int, text: str, state: dict,
     from ..llm import client
     from . import tools as tools_mod
 
+    history = _history(conversation_id)
+    if history and history[-1] == {"role": "user", "content": text[:2000]}:
+        history.pop()
     messages: list[dict] = [
         {"role": "system", "content": tools_mod.SYSTEM_PROMPT},
         {"role": "system", "content": _context_block(state, resume_id)},
-        *_history(conversation_id),
+        *history,
         {"role": "user", "content": text},
     ]
     # 一轮对话共用一个连接池：否则 3 步 = 3 次 TCP + TLS 握手
@@ -631,17 +685,29 @@ async def _agent_loop(messages: list[dict], text: str, state: dict,
 def _do_search(state: dict, text: str, resume_id: int, params: dict | None = None) -> str:
     goal = goal_mod.rule_parse(text)
     params = params or {}
+    previous = state.get("goal") or {}
     if params.get("keyword"):
         goal.keyword = str(params["keyword"])[:MAX_KEYWORD_CHARS]
-    if params.get("city"):
+    if "city" in params:
         goal.city = params["city"]
-    if params.get("min_score"):
+    if "min_score" in params:
         goal.min_score = int(params["min_score"])
+    elif previous.get("min_score"):
+        goal.min_score = previous["min_score"]
     if params.get("count"):
         goal.count = max(1, min(20, int(params["count"])))
+    goal.job_type = params.get("job_type", previous.get("job_type", "any"))
+    if goal.job_type not in ("intern", "campus", "social", "any"):
+        raise ValueError("未知岗位类型")
+    goal.match_resume = params.get("match_resume", previous.get("match_resume", False))
+    # Legacy fallback keeps an explicit internship keyword; normal tool calls use the semantic parameter.
+    if "job_type" not in params and "实习" in goal.keyword:
+        goal.job_type = "intern"
     note = ""
     # 「和我简历匹配」——关键词在简历里，让模型从简历推出来
-    if goal_mod.wants_resume_match(text) and not (params or {}).get("keyword"):
+    generic_keyword = goal.keyword.strip() in {"实习", "实习生", "岗位", "职位", "工作"}
+    if ((goal_mod.wants_resume_match(text) and not params.get("keyword"))
+            or (goal.match_resume and generic_keyword)):
         doc = resume_repo.load_doc(resume_id)
         keywords: list[str] = []
         if doc is not None:
@@ -649,14 +715,31 @@ def _do_search(state: dict, text: str, resume_id: int, params: dict | None = Non
         if keywords:
             goal.keyword = keywords[0]
             note = f"（按你的简历，我搜的是「{goal.keyword}」）"
+        elif generic_keyword:
+            return "还不能从简历中确定合适的岗位方向。你想找哪类实习或工作？"
 
     if not (goal.keyword or "").strip():
         return "想找哪个方向的岗位？告诉我关键词就行，比如「AI 应用」「后端开发」「测试」。"
+    search_history.save_current(state)
+    previous_id = state.get("active_search_id")
+    state.pop("active_search_id", None)
     state["goal"] = {
         "keyword": goal.keyword, "city": goal.city,
         "min_score": goal.min_score, "count": goal.count, "page": 1,
+        "job_type": goal.job_type, "match_resume": goal.match_resume,
     }
-    return _search_and_store(state, resume_id, goal, lead_note=note)
+    try:
+        result = _search_and_store(state, resume_id, goal, lead_note=note)
+    except Exception:
+        # Keep the previous list paired with its original search conditions on failure.
+        state["active_search_id"] = previous_id
+        state["goal"] = previous
+        raise
+    state["last_cid"] = None
+    state.pop("pending", None)
+    state.pop("last_apply_cid", None)
+    search_history.save_current(state)
+    return result
 
 
 def _do_more(state: dict, resume_id: int, count: int) -> str:
@@ -670,6 +753,8 @@ def _do_more(state: dict, resume_id: int, count: int) -> str:
         city=goal_data.get("city", ""),
         min_score=int(goal_data.get("min_score", 0)), count=count,
         page=next_page,
+        job_type=goal_data.get("job_type", "any"),
+        match_resume=goal_data.get("match_resume", False),
     )
     return _search_and_store(state, resume_id, goal, append=True)
 
@@ -684,6 +769,20 @@ def _pick_fresh(jobs, goal, doc, seen: set, excluded: list[str], city: str) -> l
             continue
         if any(word and word in (job.title or "") for word in excluded):
             continue
+        job_type = getattr(goal, "job_type", "any")
+        type_text = " ".join((job.title or "", job.experience or "", " ".join(getattr(job, "tags", None) or [])))
+        if job_type == "intern" and "实习" not in type_text:
+            continue
+        if job_type == "campus" and not any(w in type_text for w in ("应届", "校招", "校园招聘", "毕业生")):
+            continue
+        if job_type == "social" and any(w in type_text for w in ("实习", "应届", "校招", "校园招聘")):
+            continue
+        if getattr(goal, "match_resume", False):
+            from ..match.education import judge as judge_education
+            requirement = " ".join((job.education + "学历" if job.education else "", job.description or ""))
+            education = judge_education(doc, requirement)
+            if education.status == "below" and not education.soft:
+                continue
         score = _score_job(job.as_dict(), doc)
         if goal.min_score and score < goal.min_score:
             continue
@@ -703,37 +802,22 @@ def _search_and_store(state: dict, resume_id: int, goal, append: bool = False,
     if doc is None:
         return "没找到简历，先去「简历」页导入一份。"
 
-    seen = {c.get("source_id") for c in state.get("candidates", [])}
+    seen = {c.get("source_id") for c in state.get("candidates", [])} if append else set()
     excluded = state.get("filters", {}).get("exclude") or []
     page = getattr(goal, "page", 1)
 
-    # 搜不到就依次放宽：先去掉城市，再只保留关键词的第一个词。
-    # 放宽后一定告诉用户放宽了什么，不能悄悄换条件。
-    attempts: list[tuple[str, str]] = [(goal.keyword, goal.city)]
-    if goal.city:
-        attempts.append((goal.keyword, ""))
-    words = (goal.keyword or "").split()
-    if len(words) > 1:
-        attempts.append((words[0], ""))
-
-    fresh: list[dict] = []
+    # Explicit constraints remain fixed. An empty result is not permission to broaden them.
+    jobs = search_51job(goal.keyword, city_code=code_for(goal.city), limit=200, pages=page)
+    fresh = _pick_fresh(jobs, goal, doc, seen, excluded, goal.city)
     relax_note = ""
-    for keyword, city in attempts:
-        jobs = search_51job(keyword, city_code=code_for(city), limit=200, pages=page)
-        fresh = _pick_fresh(jobs, goal, doc, seen, excluded, city)
-        if fresh:
-            if city != goal.city:
-                relax_note = f"（「{goal.city}」没搜到，已放宽到全国）"
-            elif keyword != goal.keyword:
-                relax_note = f"（「{goal.keyword}」没搜到，已放宽到「{keyword}」）"
-            break
 
     if not fresh:
         if append:
             return "又翻了一页，没有新的岗位了。"
         state["candidates"] = []
-        return (f"没找到「{goal.keyword}」相关岗位（城市：{goal.city or '不限'}），"
-                "放宽条件也没有结果。换个更宽的关键词试试，比如只写方向不写具体岗位名。")
+        state["last_search_note"] = "当前条件下没有结果，未自动放宽条件。"
+        return (f"{lead_note}没找到「{goal.keyword}」相关岗位（城市：{goal.city or '不限'}），"
+                "当前条件下没有结果，未自动放宽城市、岗位类型或匹配要求。可以告诉我希望调整哪项条件。")
 
     # 不变量：已经进列表的候选，位置永远不变；新候选只追加到末尾。
     # 否则用户上一句说的「第 2 个」下一句就指向别的岗位了。
@@ -871,7 +955,11 @@ def _do_tailor(state: dict, index: int | None, resume_id: int, text: str = "") -
         url=cand.get("url") or "", platform="51job",
         job_type=infer_job_type(cand.get("experience") or ""),
         external_id=cand.get("source_id") or None,
-        dedupe_key=f"51job:{cand['source_id']}" if cand.get("source_id") else None,
+        dedupe_key=(f"51job:{cand['source_id']}" if cand.get("source_id") else
+                    "candidate:" + hashlib.sha256(json.dumps(
+                        [cand.get(k) or "" for k in ("url", "title", "company", "location", "description")],
+                        ensure_ascii=False,
+                    ).encode()).hexdigest()),
         description=cand.get("description") or "",
     )
     # 生成要跑 30-60 秒，放到后台线程，对话立刻返回，避免请求一直挂着
@@ -882,15 +970,16 @@ def _do_tailor(state: dict, index: int | None, resume_id: int, text: str = "") -
     _mark_performed(state, "tailor", cand.get("cid") or "")
 
     queue = state.setdefault("queue", [])
-    if not any(q.get("job_id") == job_id for q in queue):
-        queue.append({
-            "job_id": job_id, "title": cand["title"],
-            "company": cand.get("company") or "", "score": cand.get("score"),
-        })
+    queue[:] = [q for q in queue if q.get("job_id") != job_id]
+    queue.append({
+        "job_id": job_id, "title": cand["title"], "run_id": run_id,
+        "resume_id": resume_id, "cid": cand.get("cid"),
+        "company": cand.get("company") or "", "score": cand.get("score"),
+    })
     return (
-        f"已为「{cand['title']}」提交定制任务，后台进行中（重复点不会重复跑）。\n"
-        f"看进度：[生成过程](/jobs/{job_id}/generate?resume_id={resume_id}&run={run_id})\n"
-        f"生成完会在[终审页](/jobs/{job_id}/generate?resume_id={resume_id})逐条列出改动，等你确认。"
+        f"已为「{cand['title']}」提交定制任务。\n"
+        f"[查看定制进度与结果](/jobs/{job_id}/generate?resume_id={resume_id}&run={run_id})\n"
+        "完成后会在同一入口展示改动，等你确认。你可以继续在这里和我对话。"
     )
 
 
@@ -946,7 +1035,11 @@ def _do_record_application(state: dict, index: int | None = None, note: str = ""
             url=cand.get("url") or "", platform="51job",
             job_type=infer_job_type(cand.get("experience") or ""),
             external_id=cand.get("source_id") or None,
-            dedupe_key=f"51job:{cand['source_id']}" if cand.get("source_id") else None,
+            dedupe_key=(f"51job:{cand['source_id']}" if cand.get("source_id") else
+                    "candidate:" + hashlib.sha256(json.dumps(
+                        [cand.get(k) or "" for k in ("url", "title", "company", "location", "description")],
+                        ensure_ascii=False,
+                    ).encode()).hexdigest()),
             description=cand.get("description") or "",
         )
     else:
@@ -1146,6 +1239,47 @@ def _advice_of(resume_id: int) -> tuple[str, list[dict]]:
 
 def _do_advice(resume_id: int) -> str:
     return _advice_of(resume_id)[0]
+
+
+def _generation_status(state: dict, resume_id: int, text: str = "") -> str:
+    """Read actual task state; querying never starts generation."""
+    from ..generate import progress
+    from ..repo import generations
+    from ..routes import generate
+
+    queue = [q for q in state.get("queue", []) if q.get("resume_id", resume_id) == resume_id]
+    indices = intent_mod.indices(text)
+    if indices:
+        candidates = state.get("candidates") or []
+        selected = [candidates[i - 1] for i in indices if 0 < i <= len(candidates)]
+        queue = [q for q in queue if any(
+            (q.get("cid") and q.get("cid") == c.get("cid")) or
+            (q.get("title") == c.get("title") and q.get("company", "") == c.get("company", ""))
+            for c in selected)]
+    if not queue:
+        return "没有查到这份简历对应的定制任务记录。请告诉我要查看哪个岗位，我不会自动重新生成。"
+    replies = []
+    for task in queue[-5:]:
+        job_id = task["job_id"]
+        with generate._inflight_lock:
+            active = generate._inflight.get((resume_id, job_id))
+        run_id = active or task.get("run_id")
+        snapshot = progress.get(run_id) if run_id else None
+        status = snapshot.get("status") if snapshot else None
+        db_run = generations.find_run(resume_id, job_id)
+        link = f"/jobs/{job_id}/generate?resume_id={resume_id}"
+        title = task.get("title") or "该岗位"
+        if status == "done" or (not active and not status and db_run and
+                not generations.load_steps(int(db_run["id"])) and
+                (db_run.get("status") == "saved" or generations.list_items(int(db_run["id"])))):
+            replies.append(f"「{title}」的定制已完成。[查看定制结果并确认修改]({link})")
+        elif status in ("error", "interrupted"):
+            replies.append(f"「{title}」的定制未完成，任务失败或已中断。[查看任务状态]({link}&run={run_id})。需要继续时请告诉我。")
+        elif active or status == "running":
+            replies.append(f"「{title}」仍在定制中。[查看当前进度]({link}&run={run_id})。无需重复提交。")
+        else:
+            replies.append(f"「{title}」已有定制记录，但暂时无法确认完成状态。[查看已有结果]({link})。我没有重新提交任务。")
+    return "\n\n".join(replies)
 
 
 def _do_status(state: dict) -> str:

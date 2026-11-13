@@ -14,7 +14,7 @@
       &nbsp;解析结果只是草稿，改完点「保存」。
     </div>
   </div>
-  <div class="head-actions">
+  <div class="head-actions"><button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('previewPanel').hidden=false;fitFrame(document.getElementById('livePane'))">查看已保存版本 / 原稿</button>
     <a class="btn btn-sm" href="/resumes/{{ resume.id }}/dialogue">对话补充</a>
     <form method="post" action="/resumes/{{ resume.id }}/fill-personal" data-busy="正在从个人库补全…">
       <button class="btn btn-ghost btn-sm" type="submit">从个人库补全</button>
@@ -23,10 +23,11 @@
   </div>
 </div>
 
-<div class="editor-grid">
-  <aside class="pdfpane">
+<div class="document-layout"><nav class="document-outline" id="resumeOutline" aria-label="简历章节"><strong>简历章节</strong></nav><div class="editor-grid">
+  <aside class="pdfpane" id="previewPanel" hidden aria-label="简历预览"><button type="button" class="icon-btn preview-close" aria-label="关闭预览" title="关闭预览" onclick="document.getElementById('previewPanel').hidden=true">×</button>
     <div class="pane-tabs">
-      <button type="button" class="ptab on" data-pane="live">实时预览</button>
+      <button type="button" class="ptab on" data-pane="live" data-theme="ink">墨蓝版</button>
+      <button type="button" class="ptab" data-pane="live" data-theme="graphite">石墨版</button>
       <button type="button" class="ptab" data-pane="orig">原稿</button>
     </div>
     <iframe id="livePane" class="live-frame"
@@ -38,27 +39,14 @@
     </div>
   </aside>
 
-  <form id="docForm" method="post" action="/resumes/{{ resume.id }}">
-
-    <section class="card">
-      <h2>导出</h2>
-      <div class="export-row">
-        <a class="btn btn-sm" target="_blank"
-           href="/resumes/{{ resume.id }}/export?theme=ink">墨蓝版</a>
-        <a class="btn btn-sm" target="_blank"
-           href="/resumes/{{ resume.id }}/export?theme=graphite">石墨版</a>
-        <span class="export-hint muted small">每次导出都会回读校验，不一致就不给下载</span>
-      </div>
-    </section>
+  <form id="docForm" data-busy="skip" method="post" action="/resumes/{{ resume.id }}">
 
     <section class="card">
       <h2>基本信息</h2>
-      <div class="row3">
+      <div class="field-grid resume-profile-fields">
         <label>姓名<input name="p:name" value="{{ doc.name }}"></label>
         <label>电话<input name="p:phone" value="{{ doc.phone or '' }}"></label>
         <label>邮箱<input name="p:email" value="{{ doc.email or '' }}"></label>
-      </div>
-      <div class="row3" style="margin-top:10px">
         <label>城市<input name="p:location" value="{{ doc.location or '' }}"></label>
       </div>
     </section>
@@ -66,6 +54,7 @@
     {% for s in doc.sections %}
     {% set si = loop.index0 %}
     <section class="card">
+      <input type="hidden" name="s:{{ si }}:title" value="{{ s.title or '' }}">
       <div class="sec-head">
         <select name="s:{{ si }}:type" class="sec-type">
           {% for t in section_types %}
@@ -92,6 +81,7 @@
                     onclick="removeRow(this)">×</button>
           </div>
 
+          <input type="hidden" name="i:{{ si }}:{{ ii }}:location" value="{{ it.location or '' }}">
           {% for k, v in it.meta.items() %}
           {% set mi = loop.index0 %}
           <div class="meta-row">
@@ -122,13 +112,21 @@
     </section>
     {% endfor %}
 
+    <div class="section-add"><select id="newSectionType" aria-label="新增章节类型"><option value="education">教育经历</option><option value="experience">工作经历</option><option value="project">项目经历</option><option value="skill">专业技能</option><option value="award">荣誉奖项</option><option value="cert">证书资质</option><option value="other">其他</option></select><button type="button" class="btn btn-ghost" id="addSection">添加章节</button></div>
     <div class="sticky-actions">
       <button class="btn" type="submit" name="action" value="save">保存</button>
       <button class="btn btn-ghost" type="submit" name="action" value="verify">标记校对完成</button>
+      <details class="export-menu">
+        <summary class="btn btn-ghost">导出 PDF</summary>
+        <div class="export-options">
+          <a target="_blank" href="/resumes/{{ resume.id }}/export?theme=ink">墨蓝版</a>
+          <a target="_blank" href="/resumes/{{ resume.id }}/export?theme=graphite">石墨版</a>
+        </div>
+      </details>
       <span class="muted small" id="dirtyHint"></span>
     </div>
   </form>
-</div>
+</div></div>
 
 <template id="itemTpl">
   <div class="item" data-ii="__II__">
@@ -155,6 +153,7 @@
 </template>
 
 <script>
+  let editorDirty = false;
   function stamp(html, si, ii, bi) {
     return html
       .replaceAll('__SI__', String(si))
@@ -168,6 +167,7 @@
     box.dataset.next = String(next + 1);
     box.insertAdjacentHTML('beforeend', stamp(document.getElementById('itemTpl').innerHTML, si, next, 0));
     box.lastElementChild.querySelector('input').focus();
+    enhanceItems();
     markDirty();
   }
 
@@ -184,8 +184,12 @@
   }
 
   function removeRow(btn) {
-    const row = btn.closest('.item') || btn.closest('.bullet-row') || btn.closest('.meta-row');
-    if (row) row.remove();
+    const row = btn.closest('.bullet-row, .meta-row, .item');
+    if (row) {
+      const marker=document.createComment('removed');row.replaceWith(marker);
+      const undo=document.createElement('button');undo.type='button';undo.className='btn btn-ghost';undo.textContent='撤销删除';
+      undo.onclick=()=>{marker.replaceWith(row);undo.remove();markDirty();};document.querySelector('.sticky-actions').appendChild(undo);
+    }
     markDirty();
   }
 
@@ -203,13 +207,14 @@
     } catch (e) { /* 跨域或未加载完就跳过 */ }
   }
   function markDirty() {
+    editorDirty = true;
     const hint = document.getElementById('dirtyHint');
     if (hint) hint.textContent = '有未保存的改动';
   }
 
   document.getElementById('docForm').addEventListener('input', markDirty);
 
-  // 左侧：实时预览 / 原稿 切换
+  // 左侧：已保存版本 / 原稿 切换
   const livePane = document.getElementById('livePane');
   const origPane = document.getElementById('origPane');
   fitFrame(livePane);
@@ -223,9 +228,67 @@
       const live = btn.dataset.pane === 'live';
       livePane.hidden = !live;
       origPane.hidden = live;
+      if(live){
+        const src='/resumes/{{ resume.id }}/preview?theme='+btn.dataset.theme;
+        if(livePane.getAttribute('src')!==src)livePane.src=src;
+        fitFrame(livePane);
+      }
     };
   });
 
+
+const fieldLabels={education:['学校','学历'],experience:['公司','职位'],project:['项目名称','担任角色'],skill:['技能分类','补充说明'],award:['颁发机构 / 学校','获奖等次'],cert:['证书名称','颁发机构'],other:['标题','补充说明']};
+function enhanceItems(){
+ document.querySelectorAll('#docForm .item:not([data-enhanced])').forEach(item=>{
+  item.dataset.enhanced='true';const section=item.closest('section');const type=section.querySelector('.sec-type').value;
+  const labels=fieldLabels[type]||fieldLabels.other;const row=item.querySelector('.row-item');
+  row.querySelectorAll('input').forEach((input,i)=>{const label=document.createElement('label');label.textContent=[...labels,'开始时间','结束时间'][i]||'内容';input.replaceWith(label);label.appendChild(input);input.placeholder=i>1?'例如 2024.06':'';});
+  const details=document.createElement('details');const summary=document.createElement('summary');
+  const title=item.querySelector('input');
+  function updateSummary(){
+   const fields=row.querySelectorAll('input[name^="i:"]');
+   if(section.querySelector('.sec-type').value==='award'){
+    const entries=Array.from(item.querySelectorAll('.meta-row')).map(r=>[r.querySelector('.meta-k')?.value,r.querySelector('input[name^="m:"]')?.value.trim()]);
+    const main=entries.find(([k])=>k==='奖项名称')?.[1]||entries.find(([k])=>k==='竞赛')?.[1];
+    const values=[main,...entries.filter(([k,v])=>v!==main&&k==='荣誉级别').map(([,v])=>v)].filter(Boolean);
+    const parts=[values.join(' · '),fields[1]?.value.trim(),fields[0]?.value.trim()].filter(Boolean);
+    summary.textContent=parts.join(' · ')||'新荣誉 · 点击编辑';
+   }else summary.textContent=title.value||'新条目 · 点击编辑';
+  }
+  updateSummary();
+  details.addEventListener('toggle',()=>{if(details.open)document.querySelectorAll('#docForm .item details[open]').forEach(other=>{if(other!==details)other.open=false;});});
+  const removeButton=row.querySelector('.icon-btn');
+  if(removeButton){removeButton.remove();removeButton.classList.add('item-remove');removeButton.setAttribute('aria-label','删除该条目');}
+  details.appendChild(summary);while(item.firstChild)details.appendChild(item.firstChild);item.appendChild(details);
+  if(removeButton)item.appendChild(removeButton);
+  item.addEventListener('input',updateSummary);
+  section.querySelector('.sec-type').addEventListener('change',updateSummary);
+  if(!title.value)details.open=true;
+ });
+ document.querySelectorAll('#docForm textarea').forEach(el=>{el.rows=3;el.style.height='auto';el.style.height=Math.max(80,el.scrollHeight)+'px';});
+}
+const outline=document.getElementById('resumeOutline');
+document.querySelectorAll('#docForm>section').forEach((section,i)=>{
+ if(!section.querySelector('.sec-type,.resume-profile-fields'))return;
+ section.id='resume-section-'+i;const select=section.querySelector('.sec-type');
+ const link=document.createElement('a');link.href='#'+section.id;link.textContent=select?select.selectedOptions[0].textContent.trim():section.querySelector('h2').textContent;outline.appendChild(link);
+ if(select)select.addEventListener('change',()=>{link.textContent=select.selectedOptions[0].textContent.trim();section.querySelectorAll('.row-item').forEach(row=>row.querySelectorAll('label').forEach((label,i)=>{label.firstChild.textContent=[...(fieldLabels[select.value]||fieldLabels.other),'开始时间','结束时间'][i]||'内容';}));});
+});
+document.getElementById('addSection').onclick=()=>{
+ const selector=document.getElementById('newSectionType');const si=Math.max(-1,...[...document.querySelectorAll('.items')].map(x=>Number(x.dataset.si)))+1;
+ const section=document.createElement('section');section.className='card';section.id='added-section-'+si;
+ const heading=document.createElement('h2');heading.textContent=selector.selectedOptions[0].textContent;
+ const type=document.createElement('select');type.className='sec-type';type.name=`s:${si}:type`;type.innerHTML=selector.innerHTML;type.value=selector.value;type.hidden=true;
+ const items=document.createElement('div');items.className='items';items.dataset.si=si;items.dataset.next=0;
+ const button=document.createElement('button');button.type='button';button.className='btn btn-ghost';button.textContent='+ 条目';button.onclick=()=>addItem(si);
+ section.append(heading,type,items,button);document.querySelector('.section-add').before(section);
+ const link=document.createElement('a');link.href='#'+section.id;link.textContent=heading.textContent;outline.appendChild(link);addItem(si);section.scrollIntoView({block:'start',behavior:'smooth'});
+};
+enhanceItems();
+document.querySelectorAll('a[href*="/export"]').forEach(link=>link.addEventListener('click',e=>{if(editorDirty){e.preventDefault();document.getElementById('dirtyHint').textContent='请先保存修改，再导出简历';document.querySelector('.sticky-actions').scrollIntoView({block:'center'});}}));
+document.getElementById('docForm').addEventListener('submit',()=>{editorDirty=false;});
+window.addEventListener('beforeunload',e=>{if(editorDirty){e.preventDefault();e.returnValue='';}});
 </script>
 
+<script src="/static/field-controls.js?v={{ asset_version() }}"></script>
 {% endblock %}

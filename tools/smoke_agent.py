@@ -172,7 +172,7 @@ def test_clarify(resume_id: int) -> None:
 
 
 def test_relax(resume_id: int) -> None:
-    """城市搜不到时自动放宽到全国，并且明确告诉用户放宽了什么。"""
+    """城市搜不到时保留原条件，不自动改成全国搜索。"""
     from app.agent import goal as goal_mod
 
     class FakeJob:
@@ -201,9 +201,9 @@ def test_relax(resume_id: int) -> None:
     finally:
         chat.search_51job = original
 
-    check("城市没结果会重试全国", len(calls) == 2, str(calls))
-    check("放宽后告知用户", "放宽到全国" in out, out[:60])
-    check("放宽后确实有结果", "找到 1 个岗位" in out, out[:60])
+    check("城市没结果不重试全国", len(calls) == 1, str(calls))
+    check("明确告知未放宽条件", "未自动放宽" in out, out[:100])
+    check("不以其他城市岗位替代", "没找到" in out and "找到 1 个岗位" not in out, out[:100])
 
 
 
@@ -367,7 +367,7 @@ def test_resume_search(resume_id: int) -> None:
     check("只展示用户要的数量", len(listed) <= 3, str(len(listed)))
     check("按简历搜索会告知用户", "按你的简历" in reply, reply[:80])
 
-    # 放宽条件时，简历提示和放宽提示必须同时出现（不能互相挤掉）
+    # 没结果时仍保留简历方向提示，并说明未擅自放宽条件。
     def city_miss(keyword, city_code=None, limit=200, pages=1):
         return [] if city_code == "010000" else [FakeJob(9)]
 
@@ -380,8 +380,8 @@ def test_resume_search(resume_id: int) -> None:
     finally:
         chat.search_51job = original_search
         chat.plan_mod.search_keywords = original_plan
-    check("放宽与简历提示同时出现",
-          "按你的简历" in relaxed and "放宽到全国" in relaxed, relaxed[:120])
+    check("保留简历方向且不擅自放宽",
+          "按你的简历" in relaxed and "未自动放宽" in relaxed, relaxed[:120])
     check("提示还有剩余", "还有" in reply, reply[-60:])
 
 
@@ -410,7 +410,7 @@ def test_multi_tailor(resume_id: int) -> None:
         gen_route._start = original
 
     check("定制立刻返回（不等生成）", elapsed < 2, f"{elapsed:.2f}s")
-    check("每个岗位一个进度链接", out.count("看进度") == 2, out[:80])
+    check("每个岗位一个进度与结果入口", out.count("[查看定制进度与结果](/jobs/") == 2, out[:80])
     check("进了定制队列", len(state["queue"]) == 2, str(len(state["queue"])))
 
 

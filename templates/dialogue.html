@@ -24,9 +24,9 @@
 {% endif %}
 {% if err %}<div class="banner banner-bad">{{ err }}</div>{% endif %}
 
-<div class="chat-grid">
-  <section class="card chat">
-    <div class="transcript">
+<div class="chat-grid review-chat-grid">
+  <section class="pilot-chat review-chat">
+    <div class="transcript chat-scroll" id="reviewMessages" role="log" aria-live="polite">
       {% if not turns or turns | length <= 1 %}
       <div class="msg msg-assistant">
         <div class="msg-body">解析完了。右边是我整理出的疑问。你可以直接回答某一条（比如「那个是 2023.10 结束」），
@@ -35,7 +35,7 @@
       {% endif %}
       {% for t in turns if t.content %}
         <div class="msg msg-{{ t.role }}">
-          <div class="msg-body">{{ t.content }}</div>
+          <div class="msg-body" data-text="{{ t.content }}"></div>
           {% if t.role == 'assistant' and t.patches %}
             <div class="patch-card {{ 'patch-done' if t.accepted == 1 else ('patch-dropped' if t.accepted == 0 else '') }}">
               <div class="patch-title">
@@ -76,12 +76,11 @@
       {% endfor %}
     </div>
 
-    <form method="post" action="/resumes/{{ resume.id }}/dialogue/say" class="chat-input"
-          onsubmit="return beforeSend(this)">
-      <textarea name="text" id="sayText" rows="2"
+    <form method="post" action="/resumes/{{ resume.id }}/dialogue/say" class="chat-composer" id="reviewForm" data-busy="skip">
+      <textarea name="text" id="sayText" rows="1" required aria-label="回答解析疑问或补充经历"
                 placeholder="回答某个疑问，或直接说：我还会 PyTorch / 我在 XX 实习过三个月……"
                 {{ 'disabled' if not has_model }}></textarea>
-      <button class="btn" type="submit" id="sayBtn" {{ 'disabled' if not has_model }}>发送</button>
+      <div class="composer-bottom"><span class="pilot-state" id="reviewStatus" role="status">Enter 发送 · Shift + Enter 换行</span><button class="btn" type="submit" id="sayBtn" {{ 'disabled' if not has_model }}>发送</button></div>
     </form>
   </section>
 
@@ -104,22 +103,50 @@
   </aside>
 </div>
 
+<script src="/static/chat-format.js?v={{ asset_version() }}"></script>
 <script>
-  const box = document.querySelector('.transcript');
-  if (box) box.scrollTop = box.scrollHeight;
-
-  function fillQuestion(btn) {
-    const ta = document.getElementById('sayText');
-    if (!ta) return;
-    ta.value = btn.dataset.q + ' 答案是：';
-    ta.focus();
+const box=document.getElementById('reviewMessages');
+const reviewForm=document.getElementById('reviewForm');
+const textarea=document.getElementById('sayText');
+const sendButton=document.getElementById('sayBtn');
+const status=document.getElementById('reviewStatus');
+let pending=false,following=true,lastTop=0;
+function renderHistory(root){root.querySelectorAll('.msg-body[data-text]').forEach(el=>el.innerHTML=renderText(el.dataset.text));}
+renderHistory(box);
+// Open saved conversations at the start of the latest reply, not below its content.
+const latest=box.querySelector('.msg:last-child');
+if(latest)box.scrollTop=Math.max(0,latest.offsetTop-box.offsetTop);
+box.addEventListener('scroll',()=>{if(box.scrollHeight-box.clientHeight-box.scrollTop<32)following=true;else if(box.scrollTop<lastTop)following=false;lastTop=box.scrollTop;},{passive:true});
+box.addEventListener('wheel',e=>{if(e.deltaY<0)following=false;},{passive:true});
+function follow(){if(following){box.scrollTop=box.scrollHeight;lastTop=box.scrollTop;}}
+function resizeInput(){textarea.style.height='auto';textarea.style.height=Math.min(120,Math.max(32,textarea.scrollHeight))+'px';}
+function fillQuestion(btn){textarea.value=btn.dataset.q+' 答案是：';resizeInput();textarea.focus();}
+textarea.addEventListener('input',resizeInput);
+textarea.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();reviewForm.requestSubmit();}});
+reviewForm.addEventListener('submit',async e=>{
+ e.preventDefault();const text=textarea.value.trim();if(pending||!text)return;
+ pending=true;following=true;sendButton.disabled=true;status.textContent='正在复核你的补充…';
+ const user=document.createElement('div');user.className='msg msg-user';const body=document.createElement('div');body.className='msg-body';body.innerHTML=renderText(text);user.appendChild(body);box.appendChild(user);textarea.value='';resizeInput();follow();
+ try {
+  const response=await fetch(reviewForm.action,{method:'POST',body:new URLSearchParams({text})});
+  if(!response.ok)throw new Error('服务返回 '+response.status);
+  const doc=new DOMParser().parseFromString(await response.text(),'text/html');
+  const incoming=doc.querySelector('#reviewMessages');if(!incoming)throw new Error('未收到复核结果，请刷新查看');
+  const savedTop=box.scrollTop;box.replaceChildren(...Array.from(incoming.childNodes));renderHistory(box);box.scrollTop=savedTop;
+  const panel=doc.querySelector('.gap-panel');if(panel)document.querySelector('.gap-panel').replaceWith(panel);
+  const error=doc.querySelector('.banner-bad');
+  const reply=box.querySelector('.msg:last-child.msg-assistant');
+  if(reply&&!error){
+   const content=reply.querySelector('.msg-body');const nodes=Array.from(content.childNodes);content.replaceChildren();
+   const patch=reply.querySelector('.patch-card');if(patch)patch.hidden=true;
+   content.setAttribute('aria-busy','true');
+   for(let i=0;i<nodes.length;i++){content.appendChild(nodes[i]);follow();if(i<nodes.length-1&&!matchMedia('(prefers-reduced-motion: reduce)').matches)await new Promise(r=>setTimeout(r,Math.min(500,8000/nodes.length)));}
+   content.removeAttribute('aria-busy');if(patch)patch.hidden=false;follow();
   }
-
-  function beforeSend(form) {
-    const btn = document.getElementById('sayBtn');
-    btn.disabled = true;
-    btn.textContent = '思考中…';
-  }
+  status.textContent=error?error.textContent.trim():'复核完成 · 建议写入前请确认';
+  if(error)textarea.value=text;
+ }catch(error){status.textContent='请求失败：'+error.message;textarea.value=text;user.remove();resizeInput();}
+ finally{pending=false;sendButton.disabled=false;}
+});
 </script>
-
 {% endblock %}

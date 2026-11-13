@@ -15,6 +15,7 @@ from typing import Any
 
 from ..config import UPLOADS_DIR
 from ..db import get_conn, now_local
+from ..fields import normalize_doc, normalize_personal
 from ..models import ResumeDoc
 
 # 字段目录：key、中文名、是否敏感
@@ -31,6 +32,8 @@ FIELD_CATALOG: tuple[tuple[str, str, bool], ...] = (
     ("edu_school", "学校", False),
     ("edu_major", "专业", False),
     ("edu_degree", "学历", False),
+    ("edu_academic_degree", "学位", False),
+    ("edu_status", "就读状态", False),
     ("edu_start", "入学时间", False),
     ("edu_end", "毕业时间", False),
     # 技能与经历
@@ -64,10 +67,27 @@ def set_value(key: str, value: str, source: str = "manual") -> None:
         )
 
 
+def save_fields(values: dict[str, str]) -> None:
+    """Save an explicit set of editable fields atomically; empty values clear them."""
+    with get_conn() as conn:
+        for key, value in values.items():
+            if key not in FIELD_LABELS:
+                continue
+            value = value.strip()
+            if value:
+                conn.execute(
+                    "INSERT INTO personal_data(key,value,source,updated_at) VALUES (?,?,'manual',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value, source='manual', updated_at=excluded.updated_at",
+                    (key, value, now_local()),
+                )
+            else:
+                conn.execute("DELETE FROM personal_data WHERE key = ?", (key,))
+
+
 def all_values() -> dict[str, str]:
     with get_conn() as conn:
         rows = conn.execute("SELECT key, value FROM personal_data").fetchall()
-    return {r["key"]: r["value"] for r in rows}
+    return normalize_personal({r["key"]: r["value"] for r in rows})
 
 
 def catalog_rows() -> list[dict[str, Any]]:
@@ -92,6 +112,7 @@ def missing_keys() -> list[str]:
 
 def build_from_resume(doc: ResumeDoc) -> int:
     """从简历解析结果自动填充个人数据库，返回写入的字段数。"""
+    doc = normalize_doc(doc.model_copy(deep=True))
     data: dict[str, str] = {}
     if doc.name:
         data["name"] = doc.name
@@ -115,11 +136,11 @@ def build_from_resume(doc: ResumeDoc) -> int:
             data["edu_start"] = item.start
         if item.end:
             data["edu_end"] = item.end
-        # 学历：从 role/org 文本里找
-        for degree in ("博士", "硕士", "本科", "大专"):
-            if degree in (item.role or "") or degree in (item.org or ""):
-                data["edu_degree"] = degree
-                break
+        if item.role:
+            data["edu_degree"] = item.role
+        for key, label in (("edu_academic_degree", "学位"), ("edu_status", "就读状态")):
+            if item.meta.get(label):
+                data[key] = item.meta[label]
 
     skills = [
         item.org for section in doc.sections if section.type == "skill"
@@ -128,9 +149,13 @@ def build_from_resume(doc: ResumeDoc) -> int:
     if skills:
         data["skills"] = "、".join(skills)
 
+    existing = all_values()
+    count = 0
     for key, value in data.items():
-        set_value(key, value, source="resume")
-    return len(data)
+        if not existing.get(key):
+            set_value(key, value, source="resume")
+            count += 1
+    return count
 
 
 def apply_to_doc(doc: ResumeDoc) -> int:
@@ -151,7 +176,7 @@ def apply_to_doc(doc: ResumeDoc) -> int:
             role=values.get("edu_degree"),
             start=values.get("edu_start"),
             end=values.get("edu_end"),
-            meta={"专业": values["edu_major"]} if values.get("edu_major") else {},
+            meta={label: values[key] for key, label in (("edu_major", "专业"), ("edu_academic_degree", "学位"), ("edu_status", "就读状态")) if values.get(key)},
         )]))
         filled += 1
     return filled

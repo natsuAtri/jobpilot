@@ -13,7 +13,6 @@ from ..repo import resumes as resume_repo
 from ..search import progress as search_progress
 from ..search import run_search
 from ..search.model import infer_job_type
-from ..templating import templates
 
 router = APIRouter(prefix="/jobs")
 
@@ -52,14 +51,7 @@ async def search_page(
     request: Request, run: str | None = None, keyword: str = "", city: str = "",
     resume_id: str = "",
 ):
-    resumes = resume_repo.list_resumes()
-    return templates.TemplateResponse(
-        request, "search.html",
-        {
-            "active": "job", "resumes": resumes, "run": run,
-            "keyword": keyword, "city": city, "resume_id": resume_id,
-        },
-    )
+    return RedirectResponse("/chat", status_code=303)
 
 
 @router.post("/search/start")
@@ -147,30 +139,8 @@ async def create(
 
 @router.get("/{job_id}")
 async def detail(request: Request, job_id: int, resume_id: int | None = None):
-    job = _job_or_404(job_id)
-    resumes = resume_repo.list_resumes()
-
-    if resume_id is None and resumes:
-        resume_id = resumes[0]["id"]
-
-    match = None
-    doc = None
-    if resume_id:
-        doc = resume_repo.load_doc(resume_id)
-        match = job_repo.get_match(job_id, resume_id)
-
-    return templates.TemplateResponse(
-        request,
-        "job_detail.html",
-        {
-            "active": "job",
-            "job": job,
-            "resumes": resumes,
-            "resume_id": resume_id,
-            "doc": doc,
-            "match": match,
-        },
-    )
+    _job_or_404(job_id)
+    return RedirectResponse("/chat", status_code=303)
 
 
 @router.post("/{job_id}/match")

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from ..fields import SEMANTICS
 from ..models import SECTION_LABELS, ResumeDoc
 from .gaps import GapReport
 
@@ -39,6 +40,9 @@ SYSTEM = """你是中文求职简历助理。用户会零散地告诉你经历�
 可用 section：education / experience / project / skill / award / cert / other
 可用 field：name / phone / email / location / intents
 item 是被操作条目在当前章节列表中的下标（从 0 开始），省略时默认最后一条。"""
+
+
+SYSTEM += "\n" + SEMANTICS
 
 
 def describe(doc: ResumeDoc) -> str:

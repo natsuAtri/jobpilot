@@ -138,14 +138,21 @@ async def review_page(request: Request, job_id: int, resume_id: int | None = Non
     job = _job_or_404(job_id)
     resumes = resume_repo.list_resumes()
 
-    # 生成中：展示双 agent 的实时过程
-    if run:
-        state = gen_progress.get(run)
-        if state is not None:
+    if resume_id is None and resumes:
+        resume_id = resumes[0]["id"]
+    if resume_id is not None and not any(r["id"] == resume_id for r in resumes):
+        raise HTTPException(404, "简历不存在")
+    # Resolve the active task from the resume/job pair, even for old review links.
+    with _inflight_lock:
+        active_run = _inflight.get((resume_id, job_id)) if resume_id is not None else None
+    progress_run = active_run or run
+    if progress_run:
+        state = gen_progress.get(progress_run)
+        if state is not None and state.get("status") != "done":
             return templates.TemplateResponse(
                 request, "generate_progress.html",
-                {"active": "job", "job": job, "resume_id": resume_id,
-                 "run_id": run, "state": state},
+                {"active": "chat", "job": job, "resume_id": resume_id,
+                 "run_id": progress_run, "state": state},
             )
 
     if not resumes:

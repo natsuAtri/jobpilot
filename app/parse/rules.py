@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ..fields import normalize_doc
 from ..models import Bullet, Item, ResumeDoc, Section, SectionType
 from .pdf import Line, PageText
 
@@ -356,7 +357,7 @@ def extract(pages: list[PageText]) -> ResumeDoc:
     all_lines = [ln for page in pages for ln in page.lines]
     if not all_lines:
         doc.warnings.append("PDF 中没有提取到文本层，可能是扫描件。")
-        return doc
+        return normalize_doc(doc)
 
     page_width = pages[0].width
     lines = _merge_continuations(all_lines, page_width)
@@ -397,4 +398,4 @@ def extract(pages: list[PageText]) -> ResumeDoc:
         if first.bullets and EMAIL.search(first.bullets[0].text):
             first.bullets.pop(0)
 
-    return doc
+    return normalize_doc(doc)

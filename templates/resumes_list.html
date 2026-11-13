@@ -24,31 +24,20 @@
 {% if items %}
 <section class="card">
   <h2>已有简历 {{ items | length }} 份</h2>
-  <table class="table">
-    <thead><tr><th>标题</th><th>类型</th><th>状态</th><th>章节</th><th>创建时间</th><th></th></tr></thead>
-    <tbody>
+  <div class="resume-library">
     {% for r in items %}
-      <tr>
-        <td><a href="/resumes/{{ r.id }}">{{ r.title }}</a></td>
-        <td class="muted">{{ {'imported':'导入','generated':'生成'}.get(r.kind, r.kind) }}</td>
-        <td>
-          {% if r.parse_status == 'verified' %}
-            <span class="tag tag-ok">已校对</span>
-          {% else %}
-            <span class="tag">待校对</span>
-          {% endif %}
-        </td>
-        <td class="muted">{{ r.section_count }}</td>
-        <td class="muted mono">{{ r.created_at }}</td>
-        <td class="right">
-          <form method="post" action="/resumes/{{ r.id }}/delete" class="inline">
-            <button class="btn btn-sm btn-ghost" type="submit">删除</button>
-          </form>
-        </td>
-      </tr>
+    <article class="resume-library-card {{ 'is-current' if r.id == current_resume_id else '' }}">
+      <div class="resume-library-heading"><a href="/resumes/{{ r.id }}">{{ r.title }}</a>{% if r.id == current_resume_id %}<span class="tag tag-ok">当前使用</span>{% endif %}</div>
+      <div class="resume-library-meta"><span>{{ {'imported':'导入版','generated':'自建版','tailored':'定制版'}.get(r.kind, r.kind) }}</span><span>#{{ r.id }}</span><span>{{ '已校对' if r.parse_status == 'verified' else '待校对' }}</span></div>
+      <p class="hint">创建于 {{ r.created_at }}</p>
+      <div class="resume-library-actions">
+        <form method="post" action="/chat/resume" data-busy="正在打开该简历的对话…"><input type="hidden" name="resume_id" value="{{ r.id }}"><button class="btn btn-sm" type="submit">{{ '继续 Agent 对话' if r.id == current_resume_id else '用于 Agent 对话' }}</button></form>
+        <a class="btn btn-sm btn-ghost" href="/resumes/{{ r.id }}">查看 / 编辑</a>
+        <form method="post" action="/resumes/{{ r.id }}/delete" class="resume-delete"><button class="btn btn-sm btn-ghost" type="submit">删除</button></form>
+      </div>
+    </article>
     {% endfor %}
-    </tbody>
-  </table>
+  </div>
 </section>
 {% endif %}
 

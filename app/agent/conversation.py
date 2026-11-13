@@ -72,3 +72,16 @@ def clear_messages(conversation_id: int) -> None:
         conn.execute(
             "DELETE FROM conversation_message WHERE conversation_id = ?", (conversation_id,)
         )
+
+
+def get_for_resume(resume_id: int) -> int:
+    """Keep each resume's messages and candidate state separate."""
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT conversation_id FROM resume_conversation WHERE resume_id = ?", (resume_id,)).fetchone()
+        if row:
+            return int(row["conversation_id"])
+        cur = conn.execute("INSERT INTO conversation(state_json) VALUES ('{}')")
+        conversation_id = int(cur.lastrowid or 0)
+        conn.execute("INSERT INTO resume_conversation(resume_id, conversation_id) VALUES (?, ?)", (resume_id, conversation_id))
+        return conversation_id

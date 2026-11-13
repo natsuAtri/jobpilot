@@ -1,0 +1,12 @@
+{
+  "source": "https://github.com/modood/Administrative-divisions-of-China",
+  "upstream_file": "dist/pc.json",
+  "upstream_snapshot": "2023-06-30",
+  "license": "WTFPL",
+  "retrieved": "2026-11-14",
+  "adaptations": [
+    "直辖市第二级选择城市本身，不展示区县",
+    "香港、澳门、台湾保留地区入口，城市使用自定义输入"
+  ],
+  "scope": "离线填写建议，不用于行政区划有效性校验；缺失城市、境外地区可手动填写"
+}

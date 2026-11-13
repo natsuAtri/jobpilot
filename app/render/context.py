@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from ..fields import normalize_doc
 from ..models import SECTION_LABELS, ResumeDoc, Section
 
 DATE_RE = re.compile(r"(\d{4})\s*[.\-/年]\s*(\d{1,2})")
@@ -48,6 +49,7 @@ def _section_label(section: Section) -> str:
 
 def build_context(doc: ResumeDoc, *, theme: str = "ink",
                   photo: str | None = None) -> dict:
+    doc = normalize_doc(doc.model_copy(deep=True))
     sections = []
     for section in sorted(doc.sections, key=lambda s: s.order_index):
         kind = _section_kind(section)
@@ -57,10 +59,18 @@ def build_context(doc: ResumeDoc, *, theme: str = "ink",
             bullet_texts = [{"text": b.text} for b in bullets]
             # 奖项/证书这类章节模板只渲染 bullets；如果解析结果把内容放在
             # org/role 里（「竞赛名 + 一等奖」），拼成一行兜底，别整节省略掉
-            if not bullet_texts and kind == "bullets":
-                fallback = " ".join(x for x in (item.org, item.role) if x)
-                if fallback:
-                    bullet_texts = [{"text": fallback}]
+            if kind == "bullets":
+                title_key = next((k for k in ("奖项名称", "竞赛", "项目") if item.meta.get(k)), None)
+                parts = [item.meta.get(title_key) if title_key else None, item.role, item.org]
+                parts += [f"{k}：{v}" for k, v in item.meta.items() if k != title_key and v]
+                parts += [item.location, format_period(item.start, item.end)]
+                fallback = " · ".join(dict.fromkeys(x for x in parts if x))
+                if fallback and not any(b["text"] == fallback for b in bullet_texts):
+                    bullet_texts.insert(0, {"text": fallback})
+            if kind == "kv":
+                detail = " · ".join(x for x in (item.role, *[f"{k}：{v}" for k,v in item.meta.items() if v], item.location, format_period(item.start, item.end)) if x)
+                if detail and not any(b["text"] == detail for b in bullet_texts):
+                    bullet_texts.insert(0, {"text": detail})
             items.append(
                 {
                     "org": item.org,

@@ -29,6 +29,8 @@ class AgentGoal:
     min_score: int = 0     # 0 表示不设分数门槛，由用户显式指定
     count: int = 5
     page: int = 1
+    job_type: str = "any"
+    match_resume: bool = False
 
 
 # 用户说「和我简历匹配 / 适合我的 / 对口的」时，关键词不该从这句话里抠，

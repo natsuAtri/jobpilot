@@ -89,7 +89,7 @@ def candidate_level(doc: ResumeDoc) -> tuple[int | None, str]:
         if section.type != "education":
             continue
         for item in section.items:
-            text = " ".join(x for x in (item.role, item.org) if x)
+            text = " ".join(x for x in (item.role, item.meta.get("学历"), item.meta.get("学位")) if x)
             for word, level in LEVELS.items():
                 if word in text and (best is None or level > best):
                     best, label = level, word

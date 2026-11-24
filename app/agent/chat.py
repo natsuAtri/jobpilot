@@ -11,7 +11,9 @@ import json
 import re
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import Callable
 
 from .. import trace
 from ..apply import open_job
@@ -40,6 +42,13 @@ MAX_USER_CHARS = 4000
 MAX_JD_CHARS = 2000
 # 搜索关键词上限：模型偶尔会把整段话塞进 keyword
 MAX_KEYWORD_CHARS = 60
+_events: ContextVar[Callable[[dict], None] | None] = ContextVar("chat_events", default=None)
+
+
+def emit(event: str, **data) -> None:
+    sink = _events.get()
+    if sink is not None:
+        sink({"type": event, **data})
 
 # 同一个会话的 turn 必须串行：handle 是「读 state → 改 → 写回」，
 # 两条消息同时进来会互相覆盖（后写的把先写的候选整段冲掉）。
@@ -162,10 +171,16 @@ def _list_candidates(candidates: list[dict], limit: int = 20, note: bool = True)
     return lines
 
 
-def handle(conversation_id: int, text: str, resume_id: int) -> dict:
+def handle(conversation_id: int, text: str, resume_id: int,
+           on_event: Callable[[dict], None] | None = None) -> dict:
     """一条用户消息 → 结果。同一会话串行执行，避免并发覆盖状态。"""
-    with _lock_for(conversation_id):
-        return _handle_locked(conversation_id, text, resume_id)
+    token = _events.set(on_event)
+    try:
+        with _lock_for(conversation_id):
+            emit("status", text="正在理解你的请求…")
+            return _handle_locked(conversation_id, text, resume_id)
+    finally:
+        _events.reset(token)
 
 
 def _handle_locked(conversation_id: int, text: str, resume_id: int) -> dict:
@@ -202,12 +217,19 @@ def _handle_locked(conversation_id: int, text: str, resume_id: int) -> dict:
         if guess.name == "record":
             intent = guess
     if intent is not None:
+        emit("status", text="正在执行你的请求…")
         trace.record("intent", intent.name, args={"text": text[:160], "mode": "fast-path"})
         reply = _dispatch(intent, text, state, resume_id)
         used = intent.name
     else:
         trace.record("intent", "agent", args={"text": text[:160], "mode": "agent-loop"})
-        result = _agent_turn(conversation_id, text, state, resume_id)
+        try:
+            result = _agent_turn(conversation_id, text, state, resume_id)
+        except LLMError:
+            # Keep completed tool results even if the subsequent answer stream fails.
+            search_history.save_current(state)
+            conv.set_state(conversation_id, state)
+            raise
         if result is None:
             fallback = intent_mod.classify(text)
             trace.record("fallback", "agent", result={"intent": fallback.name})
@@ -256,11 +278,14 @@ def _dispatch(intent, text: str, state: dict, resume_id: int) -> str:
     if name == "generation_status":
         return _generation_status(state, resume_id, text)
     if name == "search":
+        limitation = _search_capability(text)
+        if limitation:
+            return limitation.text
         return _do_search(state, text, resume_id, params)
     if name == "more":
         return _do_more(state, resume_id, params.get("count") or 5)
     if name == "exclude":
-        return _do_exclude(state, params.get("words") or "")
+        return _tool_exclude(params, state, resume_id, text).text
     if name == "tailor":
         idxs = params.get("indices") or ([params["index"]] if params.get("index") else [])
         return _do_tailor_multi(state, idxs, resume_id, params.get("text", ""))
@@ -380,7 +405,27 @@ def _search_data(state: dict, before: int, params: dict | None = None) -> dict:
 
 # ---------------------------------------------------------------- 工具处理器
 # 每个处理器只负责「执行 + 组装 data」，schema / intent / 绑定关系都在 tools.py。
+def _search_capability(utterance: str) -> ToolResult | None:
+    from .search_constraints import unsupported
+
+    try:
+        constraints = asyncio.run(unsupported(utterance))
+    except (LLMError, TimeoutError):
+        return ToolResult(False, "search", "未能完成搜索条件核对，这次没有执行搜索或筛选，请稍后重试。",
+                          {"reason": "capability_check_failed"}, error_kind="unsupported_constraint")
+    if constraints:
+        message = (f"目前无法可靠筛选或核实「{'、'.join(constraints)}」。"
+                   "这次没有执行搜索或筛选，也不能把未核实的岗位当作符合条件的结果。"
+                   "你是否接受先查看其他条件匹配、但这些要求仍需向招聘方确认的岗位？")
+        return ToolResult(False, "search", message, {"unsupported": constraints, "message": message},
+                          error_kind="unsupported_constraint")
+    return None
+
+
 def _tool_search(args: dict, state: dict, resume_id: int, utterance: str) -> ToolResult:
+    limitation = _search_capability(utterance)
+    if limitation:
+        return limitation
     before = 0  # A new search replaces the list; its results are not additions to the old list.
     params = {"keyword": args.get("keyword") or ""}
     if "city" in args:
@@ -414,17 +459,29 @@ def _tool_recall(args: dict, state: dict, resume_id: int, utterance: str) -> Too
 
 
 def _tool_more(args: dict, state: dict, resume_id: int, utterance: str) -> ToolResult:
+    limitation = _search_capability(utterance)
+    if limitation:
+        return limitation
     before = len(state.get("candidates") or [])
     text = _do_more(state, resume_id, int(args.get("count") or 5))
     return ToolResult(True, "more", text, _search_data(state, before))
 
 
 def _tool_exclude(args: dict, state: dict, resume_id: int, utterance: str) -> ToolResult:
+    limitation = _search_capability(utterance)
+    if limitation:
+        return limitation
     words = args.get("words") or ""
+    normalized = _exclusion_words(words)
+    if not normalized or any(w.casefold() not in utterance.casefold() for w in normalized):
+        return ToolResult(False, "exclude", "没有执行筛选：拟排除的词并非你明确指定的条件。请明确需要排除的标题或公司名称关键词。",
+                          {"reason": "unrequested_filter"}, error_kind="unrequested_filter")
+    before = len(state.get("candidates") or [])
     text = _do_exclude(state, words)
     candidates = state.get("candidates") or []
     return ToolResult(True, "exclude", text, {
-        "excluded": [w for w in words.split() if w],
+        "excluded": normalized,
+        "removed": before - len(candidates),
         "remaining": len(candidates),
         "candidates": [_cand_brief(state, c) for c in candidates[:20]],
     })
@@ -599,12 +656,15 @@ def _agent_turn(conversation_id: int, text: str, state: dict,
         # 模型不可用是可预期的，降级到规则；其它异常是缺陷，让它冒到全局兜底页
         trace.record("error", "agent_loop",
                      result={"kind": "llm_unavailable", "error": str(exc)[:300]})
+        if _events.get() is not None:
+            raise  # Never replay actions after a partial streamed response.
         return None
 
 
 async def _agent_turn_async(conversation_id: int, text: str, state: dict,
                             resume_id: int) -> tuple[str, str]:
     from ..llm import client
+    from . import factual
     from . import tools as tools_mod
 
     history = _history(conversation_id)
@@ -618,6 +678,21 @@ async def _agent_turn_async(conversation_id: int, text: str, state: dict,
     ]
     # 一轮对话共用一个连接池：否则 3 步 = 3 次 TCP + TLS 握手
     async with client.session() as http:
+        # Route before sending any answer delta. A failed/ambiguous route fails closed.
+        try:
+            personal = await asyncio.wait_for(factual.requires_evidence(text, history, http), timeout=30)
+            trace.record("route", "personal_facts", result={"required": personal})
+        except (LLMError, TimeoutError) as exc:
+            trace.record("error", "request_routing", result={"kind": getattr(exc, "kind", "timeout")})
+            return "这次未能完成请求识别，尚未执行本轮操作。请重试刚才的消息。", "chat"
+        if personal:
+            try:
+                reply = await asyncio.wait_for(
+                    factual.answer(text, history, resume_id, conversation_id, http, emit), timeout=120)
+                return reply, "personal_facts"
+            except (LLMError, TimeoutError) as exc:
+                trace.record("error", "personal_evidence", result={"kind": getattr(exc, "kind", "timeout")})
+                return "这次未能完成原文依据核对，暂不对你的经历作出结论。请稍后重试。", "personal_facts"
         return await _agent_loop(messages, text, state, resume_id, http)
 
 
@@ -629,12 +704,20 @@ async def _agent_loop(messages: list[dict], text: str, state: dict,
     used: list[str] = []
     produced: list[str] = []
     budget = TurnBudget()
+    seen_calls: set[str] = set()
 
     for _ in range(tools_mod.MAX_STEPS):
         if budget.exhausted():
             break
-        reply = await client.chat_with_tools(
-            "agent_tools", messages, tools_mod.TOOLS, client=http)
+        if _events.get() is not None:
+            emit("reset")
+            emit("status", text="正在组织回复…")
+            reply = await client.chat_with_tools(
+                "agent_tools", messages, tools_mod.TOOLS, client=http,
+                on_delta=lambda text: emit("delta", text=text))
+        else:
+            reply = await client.chat_with_tools(
+                "agent_tools", messages, tools_mod.TOOLS, client=http)
         budget.llm_calls += 1
         calls = reply.tool_calls
         if not calls:
@@ -647,13 +730,27 @@ async def _agent_loop(messages: list[dict], text: str, state: dict,
             break
         messages.append({"role": "assistant", "content": reply.content or "",
                          "tool_calls": calls})
+        emit("reset")  # Tool preambles are not the final answer.
         for call in calls:
             fn = call.get("function") or {}
             name = fn.get("name") or ""
+            labels = {
+                "search_jobs": "正在搜索岗位…", "recall_search": "正在找回历史岗位…",
+                "more_jobs": "正在查找更多岗位…", "exclude_jobs": "正在筛选岗位…",
+                "ask_job_detail": "正在读取岗位详情…", "judge_fit": "正在分析适配度…",
+                "resume_advice": "正在分析简历…", "tailor_resume": "正在准备定制方案…",
+                "apply_job": "正在准备投递信息…",
+            }
+            emit("status", text=labels.get(name, "正在读取相关信息…"))
             try:
                 args = json.loads(fn.get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = {}
+            signature = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
+            if signature in seen_calls or budget.exhausted():
+                return ((produced[-1] + "\n\n" if produced else "")
+                        + "已停止重复或超出预算的操作；未能确认的筛选条件不会视为已满足。", used[0] if used else "chat")
+            seen_calls.add(signature)
             # 工具内部会 asyncio.run（judge / 关键词规划），放到线程里跑避免嵌套事件循环
             budget.tool_calls += 1
             try:
@@ -668,6 +765,20 @@ async def _agent_loop(messages: list[dict], text: str, state: dict,
                     {"error": "timeout"}, error_kind="timeout")
             used.append(result.intent)
             produced.append(result.text)
+            if result.error_kind in ("unsupported_constraint", "unrequested_filter"):
+                emit("reset")
+                return result.text, result.intent
+            if name == "exclude_jobs" and result.data.get("removed") == 0:
+                emit("reset")
+                return "本次标题/公司名称关键词筛选未移除任何岗位，已停止重复筛选。这不能证明岗位满足其他条件。", result.intent
+            emit("candidates", candidates=[
+                {"index": i, "cid": c.get("cid"), "title": c.get("title", ""),
+                 "company": c.get("company", ""), "location": c.get("location", ""),
+                 "score": c.get("score"), "salary": c.get("salary", ""),
+                 "experience": c.get("experience", ""), "url": c.get("url", ""),
+                 "jd": c.get("description", "")}
+                for i, c in enumerate(state.get("candidates", []), 1)
+            ])
             trace.record("tool", name, args=args,
                          result={"ok": result.ok, "chars": len(result.text),
                                  "error_kind": result.error_kind})
@@ -676,7 +787,7 @@ async def _agent_loop(messages: list[dict], text: str, state: dict,
                              "content": result.as_message()[:4000]})
 
     # 走到这里说明模型一直在调工具、没给出最终回答：把已有结果给用户并说明原因
-    answer = "\n\n".join(produced) if produced else _help_text()
+    answer = produced[-1] if produced else _help_text()
     answer += "\n\n（这一轮的处理时间/调用次数到上限了，先把已经做的结果给你）"
     return answer, (used[0] if used else "chat")
 
@@ -767,7 +878,7 @@ def _pick_fresh(jobs, goal, doc, seen: set, excluded: list[str], city: str) -> l
             continue
         if city and city not in (job.location or ""):
             continue
-        if any(word and word in (job.title or "") for word in excluded):
+        if any(word and word.casefold() in (job.title or "").casefold() for word in excluded):
             continue
         job_type = getattr(goal, "job_type", "any")
         type_text = " ".join((job.title or "", job.experience or "", " ".join(getattr(job, "tags", None) or [])))
@@ -856,12 +967,16 @@ def _search_and_store(state: dict, resume_id: int, goal, append: bool = False,
     return "\n".join(lines)
 
 
+def _exclusion_words(words: str) -> list[str]:
+    return list(dict.fromkeys(w.strip() for w in re.split(r"[\s,，、;；]+", words) if w.strip()))
+
+
 def _do_exclude(state: dict, words: str) -> str:
     if not words:
         return "要排除什么？比如「排除外包」。"
     filters = state.setdefault("filters", {})
-    current = filters.get("exclude") or []
-    for word in words.split():
+    current = _exclusion_words(" ".join(filters.get("exclude") or []))
+    for word in _exclusion_words(words):
         if word and word not in current:
             current.append(word)
     filters["exclude"] = current
@@ -869,7 +984,7 @@ def _do_exclude(state: dict, words: str) -> str:
     kept = []
     for cand in state.get("candidates") or []:
         text = (cand.get("title") or "") + (cand.get("company") or "")
-        if any(word in text for word in current):
+        if any(word.casefold() in text.casefold() for word in current):
             continue
         kept.append(cand)
     state["candidates"] = kept

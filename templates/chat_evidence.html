@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}回答依据 · JobPilot{% endblock %}
+{% block content %}
+<div class="editor-head"><div><h1 class="page-title">回答依据</h1><p class="muted">保留回答时的文本快照。简历来源指当时保存的结构化内容，不保证与上传 PDF 逐字一致。</p></div><a class="btn btn-ghost" href="/chat">返回对话</a></div>
+<p class="hint">简历版本：{{ snapshot.resume_version[:12] }} · <a href="/resumes/{{ snapshot.resume_id }}">查看当前简历</a></p>
+{% for fact in snapshot.accepted_facts %}
+<section class="card" id="fact-{{ loop.index }}"><h2>来源 {{ loop.index }}</h2><p>{{ fact.claim }}</p>
+{% for citation in fact.citations %}{% set source = sources[citation.source_id] %}
+<p class="hint">{{ '简历记载' if source.kind == 'resume' else '用户在对话中的原话，未经独立核实' }} · {{ source.label }}</p>
+<blockquote style="white-space:pre-wrap;overflow-wrap:anywhere">{{ source.text }}</blockquote>
+{% endfor %}</section>
+{% endfor %}
+{% endblock %}

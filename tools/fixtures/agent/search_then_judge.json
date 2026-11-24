@@ -117,6 +117,6 @@
       "judge_fit",
       "ask_job_detail"
     ],
-    "reply_contains": "[桩] search_j"
+    "reply_contains": "[桩] ask_job_detail"
   }
 }

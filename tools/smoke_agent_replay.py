@@ -14,6 +14,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
@@ -22,7 +23,7 @@ _TMP = Path(tempfile.mkdtemp(prefix="jp-agent-replay-"))
 os.environ["RA_DATA_DIR"] = str(_TMP)
 os.environ.pop("RA_LLM_STUB", None)
 
-from app.agent import chat  # noqa: E402
+from app.agent import chat, factual  # noqa: E402
 from app.agent import conversation as conv
 from app.db import get_conn, migrate  # noqa: E402
 from app.llm import client  # noqa: E402
@@ -117,7 +118,9 @@ def _run(fixture: dict, resume_id: int) -> tuple[list[str], str]:
         state["resume_id"] = resume_id
         conv.set_state(conv.get_active(), state)
         conv.clear_messages(conv.get_active())
-        out = chat.handle(conv.get_active(), fixture["utterance"], resume_id)
+        with patch.object(factual, "requires_evidence", new=AsyncMock(return_value=False)), \
+                patch.object(chat, "_search_capability", return_value=None):
+            out = chat.handle(conv.get_active(), fixture["utterance"], resume_id)
     finally:
         client.chat_with_tools = original
     return calls, out.get("reply") or ""

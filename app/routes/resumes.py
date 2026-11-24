@@ -17,7 +17,7 @@ from ..parse import extract_pages, extract_rules, render_png
 from ..parse.pdf import extract_photo
 from ..render import expected_fragments, render_html, verify_pdf
 from ..render.browser import BrowserError, print_to_pdf, screenshot_png
-from ..repo import personal
+from ..repo import personal, resume_photos
 from ..repo import resumes as repo
 from ..templating import templates
 
@@ -86,18 +86,18 @@ async def import_pdf(file: UploadFile = File(...)):
         repo.reset_derived(resume_id)
     from ..agent import conversation as conv
 
-    chat_state = conv.get_state(conv.get_active())
-    if chat_state:
+    conversation_id = conv.get_for_resume(resume_id)
+    chat_state = conv.get_state(conversation_id)
+    if reuse and chat_state:
         # 候选的匹配分是按旧简历算的，留着会误导
         chat_state["candidates"] = []
         chat_state["queue"] = []
-        conv.set_state(conv.get_active(), chat_state)
+        chat_state.pop("search_history", None)
+        chat_state.pop("active_search_id", None)
+        conv.set_state(conversation_id, chat_state)
     # 同步填充个人数据库，并尝试从 PDF 里提取证件照
     personal.build_from_resume(doc)
-    if personal.photo_path() is None:
-        found = extract_photo(stored)
-        if found:
-            personal.set_photo(found[0], found[1], source="resume")
+    resume_photos.save(resume_id, extract_photo(stored))
     # 先进入解析复核，而不是直接去编辑——让用户先回答 Agent 的疑问
     msg = ("这份简历之前导入过，已按最新解析结果刷新。"
            if reuse else "简历已导入。先回答下面几个疑点，也可以直接去 Agent 让它帮你找岗位")
@@ -170,7 +170,7 @@ async def preview_resume(resume_id: int, theme: str = "ink"):
     if doc is None:
         raise HTTPException(404, "简历不存在")
     theme = theme if theme in VALID_THEMES else "ink"
-    return HTMLResponse(render_html(doc, theme=theme, photo=personal.photo_data_uri()))
+    return HTMLResponse(render_html(doc, theme=theme, photo=resume_photos.data_uri(resume_id)))
 
 
 @router.post("/{resume_id}/fill-personal")
@@ -183,6 +183,7 @@ async def fill_personal(resume_id: int):
     n = personal.apply_to_doc(doc)
     if n:
         repo.replace_doc(resume_id, doc)
+        repo.update_profile(resume_id, doc)
     return RedirectResponse(f"/resumes/{resume_id}?msg=从个人库补全 {n} 处", status_code=303)
 
 
@@ -211,7 +212,7 @@ def _load_or_404(resume_id: int) -> tuple[ResumeDoc, dict]:
 async def preview_png(resume_id: int, theme: str = "ink"):
     doc, _ = _load_or_404(resume_id)
     theme = theme if theme in VALID_THEMES else "ink"
-    html = render_html(doc, theme=theme, photo=personal.photo_data_uri())
+    html = render_html(doc, theme=theme, photo=resume_photos.data_uri(resume_id))
     out = TMP_DIR / f"preview-{resume_id}-{theme}.png"
     try:
         screenshot_png(html, out)
@@ -225,7 +226,7 @@ async def export_pdf(request: Request, resume_id: int, theme: str = "ink"):
     doc, _ = _load_or_404(resume_id)
     theme = theme if theme in VALID_THEMES else "ink"
 
-    html = render_html(doc, theme=theme, photo=personal.photo_data_uri())
+    html = render_html(doc, theme=theme, photo=resume_photos.data_uri(resume_id))
     out = EXPORT_DIR / f"resume-{resume_id}-{theme}.pdf"
     try:
         print_to_pdf(html, out)

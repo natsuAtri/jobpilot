@@ -105,7 +105,7 @@ def check_length(source: str, rewritten: str) -> CheckResult:
     return CheckResult("长度约束", True, "")
 
 
-def check(source: str, rewritten: str) -> list[CheckResult]:
+def check(source: str, rewritten: str, *, project: bool = False) -> list[CheckResult]:
     if not rewritten.strip():
         return [CheckResult("内容非空", False, "改写结果为空")]
     if not source.strip():
@@ -114,7 +114,8 @@ def check(source: str, rewritten: str) -> list[CheckResult]:
         check_numbers(source, rewritten),
         check_entities(source, rewritten),
         check_strength(source, rewritten),
-        check_length(source, rewritten),
+        (CheckResult("篇幅建议", True, "项目重组按可读性评审，不使用单句长度比例")
+         if project else check_length(source, rewritten)),
     ]
 
 

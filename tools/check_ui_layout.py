@@ -156,6 +156,29 @@ with sync_playwright() as p:
                     t = link.locator(".nav-text").bounding_box()
                     if abs(i["y"] + i["height"] / 2 - t["y"] - t["height"] / 2) > 1:
                         fail.append([name, "alignment", w])
+                if name == "chat.html":
+                    toggle = page.locator('#toggleWorkspace')
+                    toggle.click()
+                    if page.locator('#candidate-block').is_visible() or toggle.get_attribute('aria-label') != '展开岗位面板':
+                        fail.append([name, theme, w, "collapse control"])
+                    toggle.click()
+                    if not page.locator('#candidate-block').is_visible() or not toggle.locator('svg').count():
+                        fail.append([name, theme, w, "expand control"])
+                    pairs = [(".brand-mark", ".brand-name", "y")]
+                    if w > 850:
+                        pairs += [(".brand-row", ".brand-caption", "x"),
+                                  (".rail-bottom", "#themeToggle", "x")]
+                    pairs += [("#resultCount", "#candidate-block .pilot-panel-head strong", "y")]
+                    for left, right, axis in pairs:
+                        a, c = page.locator(left).bounding_box(), page.locator(right).bounding_box()
+                        size = "width" if axis == "x" else "height"
+                        if abs(a[axis] + a[size] / 2 - c[axis] - c[size] / 2) > 1:
+                            fail.append([name, theme, w, "shell alignment", left, right])
+                    if page.locator('.workspace-top').count():
+                        fail.append([name, "obsolete top bar"])
+                    if w == 1440 and theme == "light":
+                        (BASE / '.tmp').mkdir(exist_ok=True)
+                        page.screenshot(path=str(BASE / '.tmp' / 'shell-alignment.png'))
         if errs:
             fail.append([name, "js", errs])
         page.close()

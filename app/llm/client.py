@@ -10,7 +10,7 @@ import json
 import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import httpx
 
@@ -171,7 +171,9 @@ async def complete(
         trace.record(
             "llm", task,
             args={"model": model, "messages": len(messages), "json": json_mode},
-            result={"chars": len(text or ""), "preview": (text or "")[:120]},
+            result={"chars": len(text or ""), "preview": (text or "")[:120],
+                    "finish_reason": data["choices"][0].get("finish_reason"),
+                    "max_tokens": max_tokens},
             latency_ms=int((_time.time() - _t0) * 1000),
             tokens=(usage or {}).get("total_tokens"),
         )
@@ -282,6 +284,7 @@ async def chat_with_tools(
     max_tokens: int | None = None,
     timeout: float = DEFAULT_TIMEOUT,
     client: httpx.AsyncClient | None = None,
+    on_delta: Callable[[str], None] | None = None,
 ) -> ToolReply:
     """一次带 tools 的对话补全。模型可能返回 tool_calls 而不是文本。"""
     if os.environ.get("RA_LLM_STUB") == "1":
@@ -320,6 +323,22 @@ async def chat_with_tools(
     own = client is None
     http = client or httpx.AsyncClient(timeout=timeout)
     try:
+        if on_delta is not None:
+            payload["stream"] = True
+            streamed = await _stream_tools(http, provider, payload, headers, on_delta)
+            try:
+                from .. import trace
+
+                trace.record(
+                    "llm", f"{task}:tools",
+                    args={"model": model, "tools": len(tools), "stream": True},
+                    result={"tool_calls": [c["function"]["name"] for c in streamed.tool_calls],
+                            "chars": len(streamed.content)},
+                    latency_ms=int((_time.time() - _t0) * 1000),
+                )
+            except Exception:  # noqa: BLE001 - observability must not interrupt the reply
+                pass
+            return streamed
         for attempt in range(3):
             try:
                 resp = await http.post(_endpoint(provider.base_url), json=payload, headers=headers)
@@ -381,3 +400,74 @@ async def chat_with_tools(
 
     return ToolReply(content=message.get("content") or "", tool_calls=calls,
                      finish_reason=finish_reason)
+
+
+async def _stream_tools(http, provider, payload, headers, on_delta) -> ToolReply:
+    """Consume SSE deltas; never retry a partially received completion."""
+    content = ""
+    calls: dict[int, dict[str, Any]] = {}
+    finish = ""
+    received = False
+    for attempt in range(3):
+        try:
+            async with http.stream("POST", _endpoint(provider.base_url), json=payload, headers=headers) as resp:
+                if resp.status_code >= 400:
+                    await resp.aread()
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                        await asyncio.sleep(_retry_delay(resp, attempt))
+                        continue
+                    raise LLMError(f"模型服务返回 HTTP {resp.status_code}", kind=_kind_for_status(resp.status_code))
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        break
+                    if not raw:
+                        continue
+                    received = True
+                    try:
+                        data = json.loads(raw)
+                        if data.get("error"):
+                            raise LLMError("模型流返回错误", kind="server")
+                        for choice in data.get("choices", []):
+                            if choice.get("index", 0) != 0:
+                                continue
+                            delta = choice.get("delta") or {}
+                            text = delta.get("content") or ""
+                            if text:
+                                content += text
+                                on_delta(text)
+                            for part in delta.get("tool_calls") or []:
+                                index = int(part["index"])
+                                call = calls.setdefault(index, {
+                                    "id": "", "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                })
+                                if part.get("id"):
+                                    call["id"] = part["id"]
+                                fn = part.get("function") or {}
+                                for field in ("name", "arguments"):
+                                    call["function"][field] += fn.get(field) or ""
+                            finish = choice.get("finish_reason") or finish
+                    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                        raise LLMError("模型流格式不正确", kind="format") from exc
+                if not finish:
+                    raise LLMError("模型连接提前结束，回复尚未完成", kind="network")
+                ordered = [calls[i] for i in sorted(calls)]
+                if ordered:
+                    if finish != "tool_calls":
+                        raise LLMError("工具调用未完整生成", kind="format")
+                    for call in ordered:
+                        try:
+                            args = json.loads(call["function"]["arguments"])
+                            if not isinstance(args, dict) or not call["id"] or not call["function"]["name"]:
+                                raise ValueError("incomplete call")
+                        except (ValueError, TypeError) as exc:
+                            raise LLMError("工具参数不完整，未执行操作", kind="format") from exc
+                return ToolReply(content, ordered, finish)
+        except httpx.RequestError as exc:
+            if received or attempt == 2:
+                raise LLMError("模型连接中断，回复尚未完成", kind="network") from exc
+            await asyncio.sleep(1.5 * (attempt + 1))
+    raise LLMError("模型服务暂不可用", kind="server")

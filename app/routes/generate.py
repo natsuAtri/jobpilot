@@ -278,7 +278,10 @@ async def save_tailored(job_id: int, resume_id: int = Form(...)):
     if doc is None:
         raise HTTPException(404, "简历不存在")
 
-    changed = engine.apply_items_to_doc(doc, items)
+    try:
+        changed = engine.apply_items_to_doc(doc, items)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     if changed == 0:
         return RedirectResponse(
             f"/jobs/{job_id}/generate?resume_id={resume_id}&err=没有接受任何改动", status_code=303

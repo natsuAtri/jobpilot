@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import numpy as np
@@ -36,18 +37,27 @@ class Hit:
 class Retriever:
     """对一个 chunk 集合建立检索索引。"""
 
-    def __init__(self, chunks: list[Chunk]):
+    def __init__(self, chunks: list[Chunk], *, scope: str | None = None, version: str = ""):
         self.chunks = chunks
-        self.vecs = np.array(
-            embed([c.text for c in chunks]), dtype=np.float32
-        ) if chunks else np.empty((0, 512), dtype=np.float32)
+        self.texts = [f"{c.label}\n{c.text}" for c in chunks]
+        # Legacy matching callers have no resume ID. Keep only their latest corpus;
+        # the content digest still isolates each query and deletion clears this cache.
+        self.scope = scope or "matching:current"
+        self.version = version
         self.bm25 = BM25([c.text for c in chunks])
 
     def dense(self, query: str) -> np.ndarray:
-        if self.vecs.shape[0] == 0:
+        if not self.chunks:
             return np.empty(0, dtype=np.float32)
+        from .vector_store import scores
+
+        try:
+            return np.array(scores(self.texts, query, scope=self.scope, version=self.version), dtype=np.float32)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Vector index unavailable; using current corpus (%s)", type(exc).__name__)
+        vecs = np.array(embed(self.texts), dtype=np.float32)
         q = np.array(embed([query])[0], dtype=np.float32)
-        return self.vecs @ q
+        return vecs @ q
 
     def hybrid(self, query: str, top_k: int = 5, rrf_k: int = 60) -> list[Hit]:
         dense = self.dense(query)

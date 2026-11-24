@@ -114,9 +114,8 @@
   "expect": {
     "tools": [
       "ask_job_detail",
-      "list_candidates",
-      "ask_job_detail"
+      "list_candidates"
     ],
-    "reply_contains": "[桩] ask_job_"
+    "reply_contains": "已停止重复"
   }
 }

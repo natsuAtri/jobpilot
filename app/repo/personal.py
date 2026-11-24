@@ -196,7 +196,7 @@ def photo_path() -> Path | None:
 
 def set_photo(data: bytes, ext: str = "jpg", source: str = "manual") -> str:
     """保存照片到 data/uploads，并在个人库记下文件名。"""
-    ext = "png" if ext.lower() == "png" else "jpg"
+    ext = ext.lower() if ext.lower() in ("png", "webp") else "jpg"
     name = f"photo.{ext}"
     path = Path(UPLOADS_DIR) / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -226,5 +226,5 @@ def photo_data_uri() -> str | None:
         raw = base64.b64encode(path.read_bytes()).decode("ascii")
     except OSError:
         return None
-    mime = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+    mime = {".png": "image/png", ".webp": "image/webp"}.get(path.suffix.lower(), "image/jpeg")
     return f"data:{mime};base64,{raw}"

@@ -1,10 +1,10 @@
 """个人数据库：查看、补全、照片。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse
 
-from ..repo import personal
+from ..repo import personal, resume_photos, resumes
 from ..templating import templates
 
 router = APIRouter()
@@ -23,6 +23,7 @@ async def personal_page(request: Request, msg: str | None = None):
             "rows": rows,
             "missing_count": len(missing),
             "photo_uri": personal.photo_data_uri(),
+            "resumes": resumes.list_resumes(),
             "msg": msg,
         },
     )
@@ -52,9 +53,20 @@ async def upload_photo(photo: UploadFile = File(...)):
     if len(data) > 8 * 1024 * 1024:
         return RedirectResponse("/personal?msg=照片不能超过 8MB", status_code=303)
 
-    ext = "png" if photo.content_type == "image/png" else "jpg"
+    ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[photo.content_type]
     personal.set_photo(data, ext, source="manual")
-    return RedirectResponse("/personal?msg=照片已更新，导出简历时会自动带上", status_code=303)
+    return RedirectResponse("/personal?msg=照片已保存，请选择要使用这张照片的简历", status_code=303)
+
+
+@router.post("/personal/photo/apply")
+async def apply_photo(resume_id: int = Form(...)):
+    if resumes.load_doc(resume_id) is None:
+        raise HTTPException(404, "简历不存在")
+    path = personal.photo_path()
+    if path is None:
+        raise HTTPException(400, "请先上传照片")
+    resume_photos.save(resume_id, (path.read_bytes(), path.suffix.lstrip(".")))
+    return RedirectResponse("/personal?msg=照片已应用到所选简历", status_code=303)
 
 
 @router.post("/personal/photo/delete")

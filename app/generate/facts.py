@@ -80,3 +80,16 @@ def whitelist_text(facts: list[Fact], with_length: bool = False) -> str:
 
 def find_fact(facts: list[Fact], source_id: str) -> Fact | None:
     return next((f for f in facts if f.source_id == source_id), None)
+
+
+def project_facts(doc: ResumeDoc) -> list[Fact]:
+    """One atomic edit per experience: merging/reordering cannot leave duplicate bullets."""
+    groups: dict[str, list[Fact]] = {}
+    for fact in extract_facts(doc):
+        groups.setdefault(fact.source_id.rsplit(":", 1)[0], []).append(fact)
+    result = []
+    for key, facts in groups.items():
+        text = "\n".join(f.text for f in facts)
+        result.append(Fact(key + ":all", facts[0].label, text, extract_numbers(text),
+                           sorted(extract_entities(text)), strength_level(text)))
+    return result

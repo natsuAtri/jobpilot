@@ -91,6 +91,10 @@ def create_resume(
     # 解析出的联系方式必须落库，否则校对界面里就是空的
     update_profile(resume_id, doc)
     replace_doc(resume_id, doc)
+    if base_resume_id:
+        from . import resume_photos
+
+        resume_photos.copy_from(base_resume_id, resume_id)
     return resume_id
 
 
@@ -154,13 +158,12 @@ def replace_doc(resume_id: int, doc: ResumeDoc) -> None:
 
 
 def load_doc(resume_id: int) -> ResumeDoc | None:
+    identity = _identity(resume_id)
     with get_conn() as conn:
         resume = conn.execute("SELECT * FROM resume WHERE id = ?", (resume_id,)).fetchone()
         if resume is None:
             return None
-        profile = conn.execute(
-            "SELECT * FROM profile WHERE id = ?", (resume["profile_id"],)
-        ).fetchone()
+        profile = identity
         sections = conn.execute(
             "SELECT * FROM resume_section WHERE resume_id = ? ORDER BY order_index",
             (resume_id,),
@@ -223,7 +226,10 @@ def list_resumes() -> list[dict[str, Any]]:
             "FROM resume r JOIN profile p ON p.id = r.profile_id "
             "ORDER BY r.created_at DESC"
         ).fetchall()
-    return [dict(r) for r in rows]
+    result = [dict(r) for r in rows]
+    for row in result:
+        row['profile_name'] = _identity(row['id']).get('name', '')
+    return result
 
 
 def reset_derived(resume_id: int) -> dict[str, int]:
@@ -263,7 +269,18 @@ def delete_resume(resume_id: int) -> int:
         ).fetchone()["c"]
         conn.execute("DELETE FROM application WHERE resume_id = ?", (resume_id,))
         conn.execute("DELETE FROM resume WHERE id = ?", (resume_id,))
-        return int(apps)
+    # The SQLite deletion is authoritative; stale vectors cannot be used without a current document.
+    try:
+        from ..rag.vector_store import INDEX_PATH, delete_scope
+
+        if INDEX_PATH.exists():
+            delete_scope(f"resume:{resume_id}")
+            delete_scope("matching:current")
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Vector cleanup deferred (%s)", type(exc).__name__)
+    return int(apps)
 
 
 def add_suggested_item(resume_id: int, section_type: str, title: str, detail: str) -> bool:
@@ -284,41 +301,58 @@ def add_suggested_item(resume_id: int, section_type: str, title: str, detail: st
 
 
 def update_profile(resume_id: int, doc: ResumeDoc) -> None:
-    """更新共享档案。
-
-    只写入非空值——profile 是全库共享的一行，简历却可能有多份。
-    从零创建一份空白简历时，如果按「空值即清空」写回去，会把主档案的
-    姓名、电话一起抹掉，所有简历跟着遭殃。这里用合并语义：
-    空字符串表示「这份简历没填」，而不是「这个人没有」。
-    """
+    """Save document-local contact fields, including explicit clearing."""
     with get_conn() as conn:
-        row = conn.execute(
-            "SELECT profile_id FROM resume WHERE id = ?", (resume_id,)
-        ).fetchone()
-        if row is None:
-            return
-        current = conn.execute(
-            "SELECT * FROM profile WHERE id = ?", (row["profile_id"],)
-        ).fetchone()
-        if current is None:
-            return
-
-        def pick(new: str | None, old: str | None) -> str | None:
-            value = (new or "").strip()
-            return value or old
-
         conn.execute(
-            "UPDATE profile SET name = ?, phone = ?, email = ?, location = ?, "
-            "links_json = ?, updated_at = datetime('now') WHERE id = ?",
-            (
-                pick(doc.name, current["name"]),
-                pick(doc.phone, current["phone"]),
-                pick(doc.email, current["email"]),
-                pick(doc.location, current["location"]),
-                json.dumps(doc.links, ensure_ascii=False) if doc.links else current["links_json"],
-                row["profile_id"],
-            ),
+            "INSERT INTO resume_identity(resume_id,name,phone,email,location,links_json) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(resume_id) DO UPDATE SET name=excluded.name, phone=excluded.phone, "
+            "email=excluded.email, location=excluded.location, links_json=excluded.links_json",
+            (resume_id, doc.name, doc.phone, doc.email, doc.location, json.dumps(doc.links, ensure_ascii=False)),
         )
+
+
+def _identity(resume_id: int, seen: set[int] | None = None) -> dict:
+    """Repair legacy shared identities from their own PDF, without altering sections."""
+    seen = set() if seen is None else seen
+    if resume_id in seen:
+        return {}
+    seen.add(resume_id)
+    with get_conn() as conn:
+        saved = conn.execute("SELECT * FROM resume_identity WHERE resume_id=?", (resume_id,)).fetchone()
+        if saved:
+            return dict(saved)
+        row = conn.execute("SELECT * FROM resume WHERE id=?", (resume_id,)).fetchone()
+        if row is None:
+            return {}
+        profile = conn.execute("SELECT * FROM profile WHERE id=?", (row['profile_id'],)).fetchone()
+        count = conn.execute("SELECT COUNT(*) FROM resume WHERE profile_id=?", (row['profile_id'],)).fetchone()[0]
+    doc = None
+    if count == 1 and profile:
+        doc = ResumeDoc(name=profile['name'], phone=profile['phone'], email=profile['email'],
+                        location=profile['location'], links=json.loads(profile['links_json']))
+    elif row['source_file']:
+        from ..config import UPLOADS_DIR
+        from ..parse import extract_pages, extract_rules
+
+        path = UPLOADS_DIR / row['source_file']
+        if path.exists():
+            try:
+                pages = extract_pages(path)
+                if any(page.lines for page in pages):
+                    doc = extract_rules(pages)
+            except Exception:  # unreadable originals must not expose another resume's identity
+                pass
+    elif row['base_resume_id']:
+        original = _identity(row['base_resume_id'], seen)
+        doc = ResumeDoc(name=original.get('name', ''), phone=original.get('phone'),
+                        email=original.get('email'), location=original.get('location'),
+                        links=json.loads(original.get('links_json', '{}')))
+    if doc is None:
+        # No reliable source: leave contacts empty rather than reuse another person's data.
+        return {}
+    update_profile(resume_id, doc)
+    return dict(name=doc.name, phone=doc.phone, email=doc.email, location=doc.location,
+                links_json=json.dumps(doc.links))
 
 
 def mark_verified(resume_id: int) -> None:

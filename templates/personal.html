@@ -2,7 +2,7 @@
 {% block title %}个人资料 · JobPilot{% endblock %}
 {% block content %}
 <div class="editor-head"><div><div class="eyebrow">PROFILE / SOURCE OF TRUTH</div><h1 class="page-title">个人资料</h1><p class="muted">集中维护常用信息，供 Agent 使用，也可以补全简历中的空白字段。</p></div><a class="btn btn-ghost" href="/resumes">我的简历 ↗</a></div>
-<div class="profile-layout"><nav class="document-outline" aria-label="资料章节"><strong>资料目录</strong><a href="#contact">基本信息</a><a href="#education">教育背景</a><a href="#career">技能与意向</a><a href="#additional">补充信息</a><a href="#photo">照片</a><p>所有字段均可修改或清空。<br>修改不会覆盖现有简历。</p></nav><div class="profile-content">
+<div class="profile-layout"><nav class="document-outline" aria-label="资料章节"><strong>资料目录</strong><a href="#contact">基本信息</a><a href="#education">教育背景</a><a href="#career">技能与意向</a><a href="#additional">补充信息</a><a href="#photo">照片</a></nav><div class="profile-content">
 <form id="profileForm" method="post" action="/personal/save">
 {% set groups = [('contact','基本信息',['name','phone','email','city']),('education','教育背景',['edu_school','edu_major','edu_degree','edu_academic_degree','edu_status','edu_start','edu_end']),('career','技能与意向',['skills','languages','certificates','job_intent','self_eval']),('additional','补充信息',['political_status','hometown','birthday'])] %}
 {% for id,title,keys in groups %}<section class="card profile-group" id="{{ id }}"><h2>{{ title }}</h2>{% if id == 'education' %}<p class="hint">记录常用教育信息，多段教育经历请在简历中管理。</p>{% endif %}<div class="profile-fields field-grid">{% for r in rows if r.key in keys %}<label class="{{ 'wide' if r.key in ['edu_school','birthday','skills','languages','certificates','job_intent','self_eval'] else '' }}">{{ r.label }}{% if r.key in ['skills','languages','certificates','job_intent','self_eval'] %}<textarea name="{{ r.key }}" rows="3">{{ r.value }}</textarea>{% else %}<input name="{{ r.key }}" value="{{ r.value }}" type="{{ 'email' if r.key == 'email' else 'tel' if r.key == 'phone' else 'text' }}">{% endif %}</label>{% endfor %}</div></section>{% endfor %}
@@ -19,8 +19,7 @@
     </div>
     <div class="photo-actions">
       <p class="hint" style="margin-top:0">
-        照片用于支持照片的简历模板。<br>
-        导入简历 PDF 时，如果 PDF 里有证件照，会自动提取到这里。
+        导入的照片仅属于原简历。这里上传的照片，需要选择简历后应用。
       </p>
       <form method="post" action="/personal/photo" enctype="multipart/form-data"
             class="inline-form" data-busy="正在上传…">
@@ -33,6 +32,12 @@
         <button class="btn btn-sm" type="submit">上传</button>
       </form>
       {% if photo_uri %}
+      <form method="post" action="/personal/photo/apply" class="inline-form">
+        <select name="resume_id" aria-label="选择使用照片的简历" required>
+          <option value="">选择简历</option>
+          {% for resume in resumes %}<option value="{{ resume.id }}">{{ resume.title }}</option>{% endfor %}
+        </select><button class="btn btn-sm" type="submit">应用到此简历</button>
+      </form>
       <form method="post" action="/personal/photo/delete" style="margin-top:8px">
         <button class="btn btn-sm btn-ghost" type="submit">删除照片</button>
       </form>

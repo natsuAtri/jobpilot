@@ -90,6 +90,6 @@
     "tools": [
       "exclude_jobs"
     ],
-    "reply_contains": "好的，已把标题中含「外包"
+    "reply_contains": "不能证明岗位满足其他条件"
   }
 }

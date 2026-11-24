@@ -57,6 +57,8 @@ python run.py
 python -m pip install -r requirements-rag.txt
 ```
 
+语义检索使用本地 BGE 模型和 Qdrant 持久化索引（`data/vectors/`），无需单独启动数据库服务。模型目录为 `models/bge-small-zh-v1.5/`；精排另需 `models/bge-reranker-v2-m3/`。缺少依赖、模型或索引不可用时，个人事实问答回退到当前原文和关键词检索。短简历直接读取全文，长简历使用混合检索；引用与事实审核在回答展示前完成。当前本地索引适用于单进程运行。
+
 ## 使用说明
 
 - 面向本地单用户使用；扫描件 PDF 暂不支持。
@@ -66,7 +68,7 @@ python -m pip install -r requirements-rag.txt
 
 ## 文档
 
-[技术报告](docs/technical-report.md) · [设计文档](docs/design.md) · [已知问题](docs/known-issues.md) · [更新日志](docs/changelog.md) · [路线图](docs/roadmap.md)
+[学习与面试指南](docs/learning-guide.md) · [技术报告](docs/technical-report.md) · [设计文档](docs/design.md) · [已知问题](docs/known-issues.md) · [更新日志](docs/changelog.md) · [路线图](docs/roadmap.md)
 
 ## 许可
 

@@ -42,14 +42,14 @@ async def plan(
 {
   "key_requirements": ["JD 最看重的 3-5 条要求"],
   "strengths": ["候选人对应的强项"],
-  "missing": ["JD 要求但简历没有的（警告：不要编造）"],
+  "missing": ["JD 要求但当前原文未记载的，不能据此断言用户没有做过"],
   "focus": [{"source_id": "项目:0:1", "why": "这条能体现 JD 的 X 要求"}],
   "skip": [{"source_id": "项目:0:2", "why": "与 JD 无关或已经够贴"}]
 }"""
 
     gap_text = "；".join(g.get("what", "") for g in (gaps or [])) or "（无）"
     user = (
-        f"# JD 要求\n{requirement_text[:1500] or '（JD 正文缺失）'}\n\n"
+        f"# JD 要求\n{requirement_text[:12000] or '（JD 正文缺失）'}\n\n"
         f"# 简历要点\n{_resume_brief(facts)}\n\n"
         f"# 匹配差距\n{gap_text}\n\n"
         f"# 语义证据\n{_evidence_text(evidence or [])}\n\n"
